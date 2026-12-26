@@ -54,7 +54,14 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          SDK_DIR="\${ANDROID_HOME:-\$ANDROID_SDK_ROOT}"
+          SDK_MANAGER="\$(command -v sdkmanager || echo "\${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager")"
+          echo "Using SDK: \${SDK_DIR}"
+          echo "Using sdkmanager: \${SDK_MANAGER}"
+          (yes || true) | "\${SDK_MANAGER}" --licenses > /dev/null
+          "\${SDK_MANAGER}" "platform-tools" "build-tools;34.0.0" "platforms;android-34"
+          echo "sdk.dir=\${SDK_DIR}" > local.properties
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
