@@ -330,7 +330,7 @@ dependencies {
     <application
         android:name=".App"
         android:allowBackup="false"
-        android:dataExtractionRules="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@drawable/tk_tev_emblem"
         android:label="@string/app_name"
@@ -382,7 +382,7 @@ dependencies {
     <string name="filter_instrumental">Instrumentale</string>
     <string name="badge_lyrics_inst">Tononkira + Instrumentale</string>
     <string name="lyrics_header">TONONKIRA</string>
-    <string name="lyrics_empty">Tsy misy tononkira ho an\'ity hira ity.</string>
+    <string name="lyrics_empty">Tsy misy tononkira ho an\\'ity hira ity.</string>
     <string name="empty_search">Tsy nahitana hira mifanaraka.</string>
     <string name="seeding_title">Manomana ny hira...</string>
     <string name="seeding_subtitle">TK.TEV · Tonokira Tanora Elatry ny Voromahery</string>
@@ -434,6 +434,26 @@ dependencies {
     <exclude domain="file" path="instrumentals/" />
     <exclude domain="sharedpref" path="tk_tev_admin_secure.xml" />
 </full-backup-content>
+`,
+  },
+  {
+    path: 'app/src/main/res/xml/data_extraction_rules.xml',
+    category: 'Manifest & Resources',
+    language: 'xml',
+    summary: 'Android 12+ data extraction rules excluding seeded media files and encrypted admin preferences.',
+    content: `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="songs/" />
+        <exclude domain="file" path="instrumentals/" />
+        <exclude domain="sharedpref" path="tk_tev_admin_secure.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="songs/" />
+        <exclude domain="file" path="instrumentals/" />
+        <exclude domain="sharedpref" path="tk_tev_admin_secure.xml" />
+    </device-transfer>
+</data-extraction-rules>
 `,
   },
   {
