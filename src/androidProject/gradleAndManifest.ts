@@ -388,6 +388,8 @@ dependencies {
     <string name="lyrics_header">TONONKIRA</string>
     <string name="lyrics_empty">Tsy misy tononkira ho an\\'ity hira ity.</string>
     <string name="empty_search">Tsy nahitana hira mifanaraka.</string>
+    <string name="empty_catalog">Tsy mbola misy hira. Tsindrio ny bokotra fanavaozana raha te-hisintona hira vaovao.</string>
+    <string name="btn_sync_now">Havaozy</string>
     <string name="seeding_title">Manomana ny hira...</string>
     <string name="seeding_subtitle">TK.TEV · Tonokira Tanora Elatry ny Voromahery</string>
     <string name="sync_up_to_date">Efa nohavaozina</string>
@@ -464,76 +466,13 @@ dependencies {
     path: 'app/src/main/assets/manifest.json',
     category: 'Assets & Docs',
     language: 'json',
-    summary: 'Initial bundled song manifest seeded into Room on first launch.',
+    summary: 'Empty initial catalog manifest (version 0) so the APK starts clean and pulls all songs from GitHub.',
     content: `{
   "schema_version": 1,
-  "content_version": 12,
-  "updated_at": "2025-01-15T10:00:00Z",
-  "songs": [
-    {
-      "id": "hira_elatra_01",
-      "title": "Elatry ny Voromahery",
-      "artist": "Tanora TEV",
-      "lyrics_file": "songs/hira_elatra_01.txt",
-      "inst_file": "instrumentals/hira_elatra_01_inst.mp3",
-      "lyrics_sha256": "4f8d2b1c9a6e3f7041c2b8d5e9a3f1c7b2e4d6a8c0f1e3b5d7a9c1e3f5b7d9a1",
-      "inst_sha256": "9c1a7e5b3d2f8a4c6e0b9d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a2c",
-      "size_bytes": 3456789
-    },
-    {
-      "id": "hira_tanora_02",
-      "title": "Mitsangàna Ry Tanora",
-      "artist": "Antoko Mpihira TEV",
-      "lyrics_file": "songs/hira_tanora_02.txt",
-      "inst_file": "instrumentals/hira_tanora_02_inst.mp3",
-      "lyrics_sha256": "7a2c4e6f8b0d1a3c5e7f9b1d3a5c7e9f0b2d4a6c8e0f2b4d6a8c0e2f4b6d8a0c",
-      "inst_sha256": "2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d",
-      "size_bytes": 3892140
-    }
-  ]
+  "content_version": 0,
+  "updated_at": "",
+  "songs": []
 }
-`,
-  },
-  {
-    path: 'app/src/main/assets/songs/hira_elatra_01.txt',
-    category: 'Assets & Docs',
-    language: 'text',
-    summary: 'Sample bundled lyrics file copied to filesDir on first launch.',
-    content: `Andininy 1
-Raha tonga ny rivo-mahery,
-Ka reraka ny fanahinao,
-Tadidio fa tsy irery ianao,
-Misy elatra manandratra anao.
-
-Fiverenany
-O! Elatry ny Voromahery,
-Manidina ambony tsy mihena,
-Ao amin'ny hazavana mahery,
-No misy hery sy fandresena.
-
-Andininy 2
-Aoka tsy hisy olona hanao
-Tsinontsinona ny hatanoranao,
-Fa aoka ho fianarana ianao
-Amin'ny fitiavana sy finoana.
-`,
-  },
-  {
-    path: 'app/src/main/assets/songs/hira_tanora_02.txt',
-    category: 'Assets & Docs',
-    language: 'text',
-    summary: 'Second sample bundled lyrics file.',
-    content: `Andininy 1
-Mitsangàna ry tanora mandroso,
-Ento am-po ny fanantenana,
-Aza matahotra ny ho avy maizina,
-Fa mamiratra ny maraina vaovao.
-
-Fiverenany
-Indreto izahay vonona hiasa,
-Hitory fiadanana sy fifaliana,
-Amin'ny feo iray sy fo miray,
-Hanome voninahitra mandrakizay.
 `,
   },
 ];

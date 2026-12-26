@@ -381,6 +381,8 @@ class SongRepository(
      * internal storage exactly once when the Room database is empty.
      */
     suspend fun seedIfDatabaseEmpty() = withContext(Dispatchers.IO) {
+        val songsDir = File(context.filesDir, "songs").apply { mkdirs() }
+        val instDir = File(context.filesDir, "instrumentals").apply { mkdirs() }
         if (songDao.count() > 0) return@withContext
 
         val manifestJson = runCatching {
@@ -388,8 +390,6 @@ class SongRepository(
         }.getOrElse { return@withContext }
 
         val manifest = ManifestParser.parse(manifestJson)
-        val songsDir = File(context.filesDir, "songs").apply { mkdirs() }
-        val instDir = File(context.filesDir, "instrumentals").apply { mkdirs() }
         val now = System.currentTimeMillis()
 
         val entities = manifest.songs.mapIndexed { index, entry ->
@@ -554,6 +554,7 @@ import com.tonokira.voromahery.BuildConfig
 import com.tonokira.voromahery.data.Prefs
 import com.tonokira.voromahery.data.SongDao
 import com.tonokira.voromahery.data.SongEntity
+import com.tonokira.voromahery.playback.PlayerHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -581,6 +582,8 @@ class SyncManager(
         .build()
 
     private val baseUrl: String = BuildConfig.CONTENT_BASE_URL.trimEnd('/')
+    private val rawManifestUrl: String =
+        "https://raw.githubusercontent.com/\${BuildConfig.GITHUB_REPO.trim('/')}/main/manifest.json"
 
     suspend fun sync(): SyncResult = withContext(Dispatchers.IO) {
         if (!hasNetworkConnection()) {
@@ -588,17 +591,11 @@ class SyncManager(
         }
 
         val localVersion = prefs.contentVersion
+        val cacheBust = System.currentTimeMillis()
         val manifestBody = try {
-            val request = Request.Builder()
-                .url("\$baseUrl/manifest.json")
-                .header("Cache-Control", "no-cache")
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext SyncResult.Failed("HTTP \${response.code}")
-                }
-                response.body?.string() ?: return@withContext SyncResult.Failed("Empty manifest")
-            }
+            fetchManifestBody("\$rawManifestUrl?t=\$cacheBust")
+                ?: fetchManifestBody("\$baseUrl/manifest.json?t=\$cacheBust")
+                ?: return@withContext SyncResult.Failed("Manifest not found")
         } catch (e: IOException) {
             Log.w(TAG, "Manifest download failed", e)
             return@withContext SyncResult.NoInternet
@@ -669,11 +666,12 @@ class SyncManager(
             }
         }
 
-        // Remove local songs that were deleted from the remote manifest (guard against empty accidental manifest).
-        if (remoteManifest.songs.isNotEmpty()) {
+        // Remove local songs that were deleted from the remote manifest (including deleting down to 0 songs).
+        if (remoteManifest.schemaVersion >= 1) {
             val remoteIds = remoteManifest.songs.map { it.id }.toSet()
             val deletedIds = existingIds - remoteIds
             deletedIds.forEach { id ->
+                PlayerHolder.stopIfCurrent(id)
                 File(songsDir, "\$id.txt").delete()
                 File(instDir, "\${id}_inst.mp3").delete()
                 songDao.delete(id)
@@ -686,6 +684,17 @@ class SyncManager(
         }
         prefs.lastSyncAt = System.currentTimeMillis()
         SyncResult.Downloaded(downloadedCount)
+    }
+
+    private fun fetchManifestBody(url: String): String? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Cache-Control", "no-cache")
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            response.body?.string()?.takeIf { it.isNotBlank() }
+        }
     }
 
     private fun downloadAndVerify(
@@ -1012,6 +1021,20 @@ object PlayerHolder {
         }
     }
 
+    fun stopIfCurrent(songId: String) {
+        if (_state.value.currentSong?.id == songId) {
+            controller?.stop()
+            controller?.clearMediaItems()
+            queue = queue.filterNot { it.id == songId }
+            _state.value = PlaybackUiState(
+                shuffleEnabled = _state.value.shuffleEnabled,
+                repeatMode = _state.value.repeatMode
+            )
+        } else {
+            queue = queue.filterNot { it.id == songId }
+        }
+    }
+
     private fun startProgressTicker() {
         progressJob?.cancel()
         progressJob = scope.launch {
@@ -1248,6 +1271,7 @@ class AdminUploader {
             .url("\$apiBase/repos/\$repo/contents/\$repoPath")
             .header("Authorization", "Bearer \$pat")
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
@@ -1261,6 +1285,7 @@ class AdminUploader {
             .url("\$apiBase/repos/\$repo/contents/manifest.json")
             .header("Authorization", "Bearer \$pat")
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .build()
         return client.newCall(request).execute().use { response ->
             if (response.code == 404) {
@@ -1295,6 +1320,7 @@ class AdminUploader {
             .url("\$apiBase/repos/\$repo/contents/\$repoPath")
             .header("Authorization", "Bearer \$pat")
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .put(payload.toString().toRequestBody(jsonMedia))
             .build()
         client.newCall(request).execute().use { response ->
@@ -1319,6 +1345,7 @@ class AdminUploader {
             .url("\$apiBase/repos/\$repo/contents/\$repoPath")
             .header("Authorization", "Bearer \$pat")
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .delete(payload.toString().toRequestBody(jsonMedia))
             .build()
         client.newCall(request).execute().use { response ->

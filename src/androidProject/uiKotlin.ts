@@ -834,6 +834,7 @@ import com.tonokira.voromahery.App
 import com.tonokira.voromahery.admin.AdminAuth
 import com.tonokira.voromahery.admin.AdminUploader
 import com.tonokira.voromahery.data.SongEntity
+import com.tonokira.voromahery.playback.PlayerHolder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -889,7 +890,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     fun publish() {
         val s = _state.value
-        if (s.pat.isBlank() || s.title.isBlank() || s.lyricsUri == null || s.instUri == null) {
+        val lyricsUri = s.lyricsUri
+        val instUri = s.instUri
+        if (s.pat.isBlank() || s.title.isBlank() || lyricsUri == null || instUri == null) {
             _state.value = s.copy(
                 statusMessage = "Please fill PAT, title, lyrics (.txt), and instrumental (.mp3).",
                 isSuccess = false
@@ -901,13 +904,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             _state.value = _state.value.copy(isPublishing = true, statusMessage = "Reading files...", isSuccess = false)
             val cr = app.contentResolver
             val lyricsBytes = runCatching {
-                cr.openInputStream(s.lyricsUri)?.use { it.readBytes() } ?: error("Cannot read lyrics")
+                cr.openInputStream(lyricsUri)?.use { it.readBytes() } ?: error("Cannot read lyrics")
             }.getOrElse {
                 _state.value = _state.value.copy(isPublishing = false, statusMessage = it.message ?: "Error reading lyrics")
                 return@launch
             }
             val instBytes = runCatching {
-                cr.openInputStream(s.instUri)?.use { it.readBytes() } ?: error("Cannot read instrumental")
+                cr.openInputStream(instUri)?.use { it.readBytes() } ?: error("Cannot read instrumental")
             }.getOrElse {
                 _state.value = _state.value.copy(isPublishing = false, statusMessage = it.message ?: "Error reading instrumental")
                 return@launch
@@ -925,6 +928,25 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             result.onSuccess { pub ->
+                val songsDir = File(app.filesDir, "songs").apply { mkdirs() }
+                val instDir = File(app.filesDir, "instrumentals").apply { mkdirs() }
+                val localLyrics = File(songsDir, "\${pub.songId}.txt").apply { writeBytes(lyricsBytes) }
+                val localInst = File(instDir, "\${pub.songId}_inst.mp3").apply { writeBytes(instBytes) }
+                app.database.songDao().upsert(
+                    SongEntity(
+                        id = pub.songId,
+                        title = s.title.trim(),
+                        artist = s.artist.trim().ifEmpty { "Tanora TEV" },
+                        lyricsPath = localLyrics.absolutePath,
+                        instPath = localInst.absolutePath,
+                        lyricsSha256 = AdminAuth.sha256Hex(lyricsBytes),
+                        instSha256 = AdminAuth.sha256Hex(instBytes),
+                        dateAdded = System.currentTimeMillis(),
+                        isFavorite = false,
+                        isDownloaded = true
+                    )
+                )
+                app.prefs.contentVersion = pub.newContentVersion
                 _state.value = _state.value.copy(
                     isPublishing = false,
                     isSuccess = true,
@@ -965,6 +987,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(statusMessage = step)
             }
             result.onSuccess { newVersion ->
+                PlayerHolder.stopIfCurrent(song.id)
                 File(song.lyricsPath).delete()
                 File(song.instPath).delete()
                 app.database.songDao().delete(song.id)
@@ -1047,6 +1070,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -1074,6 +1098,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tonokira.voromahery.R
@@ -1294,15 +1319,34 @@ fun MainScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         if (songs.isEmpty()) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 32.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = stringResource(R.string.empty_search),
+                                    text = stringResource(
+                                        if (query.isBlank() && filter == SongFilter.ALL) {
+                                            R.string.empty_catalog
+                                        } else {
+                                            R.string.empty_search
+                                        }
+                                    ),
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
+                                if (query.isBlank() && filter == SongFilter.ALL) {
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Button(
+                                        onClick = viewModel::refreshCatalog,
+                                        enabled = !isRefreshing
+                                    ) {
+                                        Text(stringResource(R.string.btn_sync_now))
+                                    }
+                                }
                             }
                         } else {
                             LazyColumn(
@@ -2248,6 +2292,26 @@ fun AdminPanelScreen(
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground
             )
+
+            if (state.statusMessage.isNotBlank()) {
+                Text(
+                    text = state.statusMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (state.isSuccess) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                )
+            }
+
+            if (songs.isEmpty()) {
+                Text(
+                    text = "Aucune chanson pour le moment.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             songs.forEach { song ->
                 Surface(
