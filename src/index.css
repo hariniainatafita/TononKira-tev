@@ -1,0 +1,162 @@
+@import "tailwindcss";
+
+@theme {
+  --color-tk-primary: #b794f6;
+  --color-tk-on-primary: #1e1b4b;
+  --color-tk-primary-container: #4c1d95;
+  --color-tk-on-primary-container: #e9d5ff;
+  --color-tk-secondary: #f472b6;
+  --color-tk-on-secondary: #4a0e2e;
+  --color-tk-secondary-container: #831843;
+  --color-tk-on-secondary-container: #fbcfe8;
+  --color-tk-tertiary: #34d399;
+  --color-tk-background: #0f0f19;
+  --color-tk-on-background: #e8e6f0;
+  --color-tk-surface: #1c1c2b;
+  --color-tk-on-surface: #e8e6f0;
+  --color-tk-surface-variant: #2a2a3d;
+  --color-tk-on-surface-variant: #a0a0b8;
+  --color-tk-outline: #3f3f55;
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  font-family: var(--font-body);
+  background-color: #0f0f19;
+  color: #e8e6f0;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(160, 160, 184, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(183, 148, 246, 0.45);
+}
+
+/* Compositor-only animations */
+@keyframes tk-glow-pulse {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes tk-slow-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tk-eq-bar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-tk-glow {
+  animation: tk-glow-pulse 2.4s ease-in-out infinite;
+}
+
+.animate-tk-spin {
+  animation: tk-slow-spin 24s linear infinite;
+}
+
+.animate-tk-eq-1 {
+  transform-origin: bottom;
+  animation: tk-eq-bar 0.72s ease-in-out infinite;
+}
+
+.animate-tk-eq-2 {
+  transform-origin: bottom;
+  animation: tk-eq-bar 0.56s ease-in-out infinite 0.16s;
+}
+
+.animate-tk-eq-3 {
+  transform-origin: bottom;
+  animation: tk-eq-bar 0.84s ease-in-out infinite 0.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tk-glow,
+  .animate-tk-spin,
+  .animate-tk-eq-1,
+  .animate-tk-eq-2,
+  .animate-tk-eq-3 {
+    animation: none;
+  }
+}
+
+/* Custom range slider for audio seek */
+input[type="range"].tk-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].tk-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+input[type="range"].tk-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  width: 14px;
+  margin-top: -5px;
+  border-radius: 999px;
+  background: var(--slider-accent, #b794f6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].tk-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
+
+input[type="range"].tk-slider::-moz-range-thumb {
+  height: 14px;
+  width: 14px;
+  border: none;
+  border-radius: 999px;
+  background: var(--slider-accent, #b794f6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}

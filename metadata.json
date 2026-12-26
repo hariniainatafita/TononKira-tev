@@ -1,0 +1,6 @@
+{
+  "name": "TononKira TEV (TK.TEV)",
+  "description": "Offline-first Malagasy youth songs, lyrics, and instrumental library with interactive preview and full Android Kotlin + Jetpack Compose project export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
