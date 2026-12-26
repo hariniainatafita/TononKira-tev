@@ -70,8 +70,12 @@ jobs:
 
       - name: Prepare gradle.properties
         env:
+          ADMIN_PASSWORD: \${{ secrets.ADMIN_PASSWORD }}
           ADMIN_PASSWORD_HASH: \${{ secrets.ADMIN_PASSWORD_HASH }}
         run: |
+          if [ -z "\${ADMIN_PASSWORD_HASH}" ] && [ -n "\${ADMIN_PASSWORD}" ]; then
+            ADMIN_PASSWORD_HASH="\$(printf '%s' "\${ADMIN_PASSWORD}" | sha256sum | awk '{print \$1}')"
+          fi
           if [ ! -f gradle.properties ]; then
             cat <<EOF > gradle.properties
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
