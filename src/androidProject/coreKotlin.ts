@@ -377,7 +377,7 @@ class SongRepository(
     }
 
     /**
-     * Copies bundled assets (manifest.json, songs/*.txt, instrumentals/*.mp3) into
+     * Copies bundled assets (manifest.json, .txt lyrics in songs/, and .mp3 tracks in instrumentals/) into
      * internal storage exactly once when the Room database is empty.
      */
     suspend fun seedIfDatabaseEmpty() = withContext(Dispatchers.IO) {

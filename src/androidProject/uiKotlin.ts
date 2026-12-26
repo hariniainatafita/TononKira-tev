@@ -2343,7 +2343,7 @@ fun AdminPanelScreen(
             onDismissRequest = { songToDelete = null },
             title = { Text("Delete song?") },
             text = {
-                Text("Remove \"\${target.title}\" from GitHub, manifest.json, and this device?")
+                Text("Remove \\\"\${target.title}\\\" from GitHub, manifest.json, and this device?")
             },
             confirmButton = {
                 TextButton(
