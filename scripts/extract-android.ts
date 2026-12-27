@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CORE_KOTLIN_FILES } from '../src/androidProject/coreKotlin';
+import { EXTRA_SCREENS_FILES } from '../src/androidProject/extraScreensKotlin';
 import { GRADLE_AND_MANIFEST_FILES } from '../src/androidProject/gradleAndManifest';
 import { README_DOC_FILE } from '../src/androidProject/readmeAndDocs';
+import { SETTINGS_AND_SIDEBAR_FILES } from '../src/androidProject/settingsAndExtraKotlin';
 import { UI_KOTLIN_FILES } from '../src/androidProject/uiKotlin';
 
 const outDir = path.resolve(process.cwd(), process.argv[2] ?? 'android-export');
@@ -14,7 +16,9 @@ const emblemSrc = path.resolve(
 const files = [
   ...GRADLE_AND_MANIFEST_FILES,
   ...CORE_KOTLIN_FILES,
+  ...SETTINGS_AND_SIDEBAR_FILES,
   ...UI_KOTLIN_FILES,
+  ...EXTRA_SCREENS_FILES,
   README_DOC_FILE,
 ].filter((f) => !f.path.startsWith('.github/'));
 

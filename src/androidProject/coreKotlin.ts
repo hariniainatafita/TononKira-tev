@@ -11,13 +11,18 @@ export const CORE_KOTLIN_FILES: AndroidProjectFile[] = [
 import android.app.Application
 import com.tonokira.voromahery.data.AppDatabase
 import com.tonokira.voromahery.data.Prefs
+import com.tonokira.voromahery.data.SettingsRepository
 import com.tonokira.voromahery.data.SongRepository
+import com.tonokira.voromahery.playback.PlayerHolder
 import com.tonokira.voromahery.sync.SyncManager
 import com.tonokira.voromahery.sync.SyncWorker
 
 class App : Application() {
 
     lateinit var prefs: Prefs
+        private set
+
+    lateinit var settingsRepository: SettingsRepository
         private set
 
     lateinit var database: AppDatabase
@@ -32,13 +37,18 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
+        settingsRepository = SettingsRepository(this)
         database = AppDatabase.getInstance(this)
         repository = SongRepository(this, database.songDao(), prefs)
-        syncManager = SyncManager(this, database.songDao(), prefs)
+        syncManager = SyncManager(this, database.songDao(), prefs, settingsRepository)
+        PlayerHolder.attach(database.songDao(), settingsRepository)
 
+        val currentSettings = settingsRepository.settings.value
         SyncWorker.schedulePeriodic(
             context = this,
-            wifiOnly = prefs.wifiOnlySync
+            enabled = currentSettings.syncAuto,
+            intervalHours = currentSettings.syncIntervalHours,
+            wifiOnly = currentSettings.syncWifiOnly
         )
     }
 }
@@ -59,7 +69,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tonokira.voromahery.playback.PlayerHolder
 import com.tonokira.voromahery.ui.AppNav
 import com.tonokira.voromahery.ui.theme.TonokiraTheme
@@ -73,12 +85,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val app = application as App
         PlayerHolder.connect(applicationContext)
         requestNotificationPermissionIfNeeded()
+        val initialRoute = intent?.getStringExtra("open_route")
 
         setContent {
-            TonokiraTheme {
-                AppNav()
+            val settings by app.settingsRepository.settings.collectAsStateWithLifecycle()
+            TonokiraTheme(accentColor = settings.accentColor, themeMode = settings.themeMode) {
+                AppNav(initialRoute = initialRoute)
             }
         }
     }
@@ -118,7 +133,8 @@ data class SongEntity(
     val instSha256: String,
     val dateAdded: Long,
     val isFavorite: Boolean = false,
-    val isDownloaded: Boolean = true
+    val isDownloaded: Boolean = true,
+    val folderId: String = ""
 )
 `,
   },
@@ -201,6 +217,9 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE isFavorite = 1 ORDER BY title ASC")
     fun getFavorites(): Flow<List<SongEntity>>
 
+    @Query("SELECT id FROM songs WHERE isFavorite = 1")
+    suspend fun getFavoriteIds(): List<String>
+
     @Query("UPDATE songs SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean)
 
@@ -209,6 +228,47 @@ interface SongDao {
 
     @Upsert
     suspend fun upsertPlaylist(playlist: PlaylistEntity)
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylist(playlistId: String)
+
+    @Upsert
+    suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef)
+
+    @Query("SELECT songId FROM playlist_songs WHERE playlistId = :playlistId")
+    fun getPlaylistSongIds(playlistId: String): Flow<List<String>>
+
+    @Query("SELECT * FROM playlist_songs")
+    fun getAllPlaylistRefs(): Flow<List<PlaylistSongCrossRef>>
+
+    // Admin-managed genre folders
+    @Query("SELECT * FROM folders ORDER BY name ASC")
+    fun getFolders(): Flow<List<FolderEntity>>
+
+    @Query("SELECT id FROM folders")
+    suspend fun getFolderIds(): List<String>
+
+    @Upsert
+    suspend fun upsertFolder(folder: FolderEntity)
+
+    @Upsert
+    suspend fun upsertFolders(folders: List<FolderEntity>)
+
+    @Query("DELETE FROM folders WHERE id = :folderId")
+    suspend fun deleteFolder(folderId: String)
+
+    // Listening history
+    @Query("SELECT * FROM history ORDER BY playedAt DESC LIMIT 100")
+    fun getHistory(): Flow<List<HistoryEntity>>
+
+    @Upsert
+    suspend fun recordHistory(item: HistoryEntity)
+
+    @Query("DELETE FROM history WHERE songId = :songId")
+    suspend fun deleteHistoryItem(songId: String)
+
+    @Query("DELETE FROM history")
+    suspend fun clearHistory()
 }
 `,
   },
@@ -223,14 +283,18 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
         SongEntity::class,
         PlaylistEntity::class,
-        PlaylistSongCrossRef::class
+        PlaylistSongCrossRef::class,
+        FolderEntity::class,
+        HistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -241,6 +305,23 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE songs ADD COLUMN folderId TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS folders (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "name TEXT NOT NULL, " +
+                        "createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS history (" +
+                        "songId TEXT NOT NULL PRIMARY KEY, " +
+                        "playedAt INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -248,6 +329,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "tonokira_tev.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
@@ -378,45 +460,73 @@ class SongRepository(
 
     /**
      * Copies bundled assets (manifest.json, .txt lyrics in songs/, and .mp3 tracks in instrumentals/) into
-     * internal storage exactly once when the Room database is empty.
+     * internal storage on first install or when an updated APK ships a newer bundled contentVersion.
      */
     suspend fun seedIfDatabaseEmpty() = withContext(Dispatchers.IO) {
         val songsDir = File(context.filesDir, "songs").apply { mkdirs() }
         val instDir = File(context.filesDir, "instrumentals").apply { mkdirs() }
-        if (songDao.count() > 0) return@withContext
 
         val manifestJson = runCatching {
             context.assets.open("manifest.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
         }.getOrElse { return@withContext }
 
-        val manifest = ManifestParser.parse(manifestJson)
-        val now = System.currentTimeMillis()
+        val manifest = runCatching { ManifestParser.parse(manifestJson) }
+            .getOrElse { return@withContext }
 
-        val entities = manifest.songs.mapIndexed { index, entry ->
+        if (manifest.folders.isNotEmpty()) {
+            songDao.upsertFolders(
+                manifest.folders.map { f ->
+                    FolderEntity(id = f.id, name = f.name, createdAt = f.createdAt)
+                }
+            )
+        }
+        if (manifest.songs.isEmpty()) return@withContext
+
+        val existingIds = songDao.getAllIds().toSet()
+        if (existingIds.isNotEmpty() && manifest.contentVersion <= prefs.contentVersion) {
+            return@withContext
+        }
+
+        val now = System.currentTimeMillis()
+        val entities = mutableListOf<SongEntity>()
+
+        manifest.songs.forEachIndexed { index, entry ->
+            if (entry.id in existingIds) return@forEachIndexed
             val targetLyrics = File(songsDir, "\${entry.id}.txt")
             val targetInst = File(instDir, "\${entry.id}_inst.mp3")
 
             copyAssetIfPresent(entry.lyricsFile, targetLyrics)
             copyAssetIfPresent(entry.instFile, targetInst)
 
-            SongEntity(
-                id = entry.id,
-                title = entry.title,
-                artist = entry.artist,
-                lyricsPath = targetLyrics.absolutePath,
-                instPath = targetInst.absolutePath,
-                lyricsSha256 = entry.lyricsSha256,
-                instSha256 = entry.instSha256,
-                dateAdded = now - index * 1000L,
-                isFavorite = false,
-                isDownloaded = targetInst.exists()
+            entities.add(
+                SongEntity(
+                    id = entry.id,
+                    title = entry.title,
+                    artist = entry.artist,
+                    lyricsPath = targetLyrics.absolutePath,
+                    instPath = targetInst.absolutePath,
+                    lyricsSha256 = entry.lyricsSha256,
+                    instSha256 = entry.instSha256,
+                    dateAdded = now - index * 1000L,
+                    isFavorite = false,
+                    isDownloaded = targetInst.exists(),
+                    folderId = entry.folderId
+                )
             )
         }
 
         if (entities.isNotEmpty()) {
             songDao.upsertAll(entities)
+        }
+        if (manifest.contentVersion > prefs.contentVersion) {
             prefs.contentVersion = manifest.contentVersion
         }
+    }
+
+    fun deleteDownloadedMediaFiles() {
+        File(context.filesDir, "songs").listFiles()?.forEach { it.deleteRecursively() }
+        File(context.filesDir, "instrumentals").listFiles()?.forEach { it.deleteRecursively() }
+        prefs.contentVersion = 0
     }
 
     fun clearTemporaryCache(): Long {
@@ -465,6 +575,12 @@ class SongRepository(
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class ManifestFolder(
+    val id: String,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 data class ManifestSong(
     val id: String,
     val title: String,
@@ -473,20 +589,35 @@ data class ManifestSong(
     val instFile: String,
     val lyricsSha256: String,
     val instSha256: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val folderId: String = ""
 )
 
 data class ContentManifest(
     val schemaVersion: Int,
     val contentVersion: Int,
     val updatedAt: String,
-    val songs: List<ManifestSong>
+    val songs: List<ManifestSong>,
+    val folders: List<ManifestFolder> = emptyList()
 )
 
 object ManifestParser {
 
     fun parse(jsonString: String): ContentManifest {
         val root = JSONObject(jsonString)
+        val foldersArray = root.optJSONArray("folders") ?: JSONArray()
+        val folders = buildList {
+            for (i in 0 until foldersArray.length()) {
+                val obj = foldersArray.getJSONObject(i)
+                add(
+                    ManifestFolder(
+                        id = obj.getString("id"),
+                        name = obj.getString("name"),
+                        createdAt = obj.optLong("created_at", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
         val songsArray = root.optJSONArray("songs") ?: JSONArray()
         val songs = buildList {
             for (i in 0 until songsArray.length()) {
@@ -500,7 +631,8 @@ object ManifestParser {
                         instFile = obj.getString("inst_file"),
                         lyricsSha256 = obj.optString("lyrics_sha256", ""),
                         instSha256 = obj.optString("inst_sha256", ""),
-                        sizeBytes = obj.optLong("size_bytes", 0L)
+                        sizeBytes = obj.optLong("size_bytes", 0L),
+                        folderId = obj.optString("folder_id", "")
                     )
                 )
             }
@@ -509,11 +641,22 @@ object ManifestParser {
             schemaVersion = root.optInt("schema_version", 1),
             contentVersion = root.optInt("content_version", 1),
             updatedAt = root.optString("updated_at", ""),
-            songs = songs
+            songs = songs,
+            folders = folders
         )
     }
 
     fun toJson(manifest: ContentManifest): String {
+        val foldersArray = JSONArray()
+        manifest.folders.forEach { folder ->
+            foldersArray.put(
+                JSONObject().apply {
+                    put("id", folder.id)
+                    put("name", folder.name)
+                    put("created_at", folder.createdAt)
+                }
+            )
+        }
         val songsArray = JSONArray()
         manifest.songs.forEach { song ->
             songsArray.put(
@@ -526,6 +669,7 @@ object ManifestParser {
                     put("lyrics_sha256", song.lyricsSha256)
                     put("inst_sha256", song.instSha256)
                     put("size_bytes", song.sizeBytes)
+                    put("folder_id", song.folderId)
                 }
             )
         }
@@ -533,6 +677,7 @@ object ManifestParser {
             put("schema_version", manifest.schemaVersion)
             put("content_version", manifest.contentVersion)
             put("updated_at", manifest.updatedAt)
+            put("folders", foldersArray)
             put("songs", songsArray)
         }.toString(2)
     }
@@ -551,7 +696,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.tonokira.voromahery.BuildConfig
+import com.tonokira.voromahery.data.FolderEntity
 import com.tonokira.voromahery.data.Prefs
+import com.tonokira.voromahery.data.SettingsRepository
 import com.tonokira.voromahery.data.SongDao
 import com.tonokira.voromahery.data.SongEntity
 import com.tonokira.voromahery.playback.PlayerHolder
@@ -574,7 +721,8 @@ sealed class SyncResult {
 class SyncManager(
     private val context: Context,
     private val songDao: SongDao,
-    private val prefs: Prefs
+    private val prefs: Prefs,
+    private val settingsRepository: SettingsRepository
 ) {
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -587,6 +735,7 @@ class SyncManager(
 
     suspend fun sync(): SyncResult = withContext(Dispatchers.IO) {
         if (!hasNetworkConnection()) {
+            settingsRepository.recordSyncAttempt("Tsy misy internet")
             return@withContext SyncResult.NoInternet
         }
 
@@ -595,17 +744,39 @@ class SyncManager(
         val manifestBody = try {
             fetchManifestBody("\$rawManifestUrl?t=\$cacheBust")
                 ?: fetchManifestBody("\$baseUrl/manifest.json?t=\$cacheBust")
-                ?: return@withContext SyncResult.Failed("Manifest not found")
+                ?: run {
+                    settingsRepository.recordSyncAttempt("Tsy hita ny manifest")
+                    return@withContext SyncResult.Failed("Manifest not found")
+                }
         } catch (e: IOException) {
             Log.w(TAG, "Manifest download failed", e)
+            settingsRepository.recordSyncAttempt("Tsy misy internet")
             return@withContext SyncResult.NoInternet
         }
 
         val remoteManifest = runCatching { ManifestParser.parse(manifestBody) }
-            .getOrElse { return@withContext SyncResult.Failed("Invalid manifest JSON") }
+            .getOrElse {
+                settingsRepository.recordSyncAttempt("Manifest tsy mety")
+                return@withContext SyncResult.Failed("Invalid manifest JSON")
+            }
+
+        // Always sync Admin-created genre folders cleanly
+        if (remoteManifest.schemaVersion >= 1) {
+            val existingFolderIds = songDao.getFolderIds().toSet()
+            val remoteFolderIds = remoteManifest.folders.map { it.id }.toSet()
+            (existingFolderIds - remoteFolderIds).forEach { id -> songDao.deleteFolder(id) }
+            if (remoteManifest.folders.isNotEmpty()) {
+                songDao.upsertFolders(
+                    remoteManifest.folders.map { f ->
+                        FolderEntity(id = f.id, name = f.name, createdAt = f.createdAt)
+                    }
+                )
+            }
+        }
 
         if (remoteManifest.contentVersion <= localVersion) {
             prefs.lastSyncAt = System.currentTimeMillis()
+            settingsRepository.recordSyncAttempt("Tsy nisy vaovao", 0, remoteManifest.contentVersion)
             return@withContext SyncResult.AlreadyUpToDate
         }
 
@@ -617,7 +788,15 @@ class SyncManager(
         var skippedCount = 0
 
         for (entry in remoteManifest.songs) {
-            if (entry.id in existingIds) continue
+            if (entry.id in existingIds) {
+                val existing = songDao.getById(entry.id)
+                if (existing != null && existing.folderId != entry.folderId) {
+                    songDao.upsert(existing.copy(folderId = entry.folderId))
+                }
+                val hasFiles = File(songsDir, "\${entry.id}.txt").exists() &&
+                    File(instDir, "\${entry.id}_inst.mp3").exists()
+                if (hasFiles) continue
+            }
 
             val lyricsTarget = File(songsDir, "\${entry.id}.txt")
             val instTarget = File(instDir, "\${entry.id}_inst.mp3")
@@ -643,6 +822,7 @@ class SyncManager(
             }
 
             if (lyricsOk && instOk) {
+                val old = songDao.getById(entry.id)
                 songDao.upsert(
                     SongEntity(
                         id = entry.id,
@@ -652,9 +832,10 @@ class SyncManager(
                         instPath = instTarget.absolutePath,
                         lyricsSha256 = entry.lyricsSha256,
                         instSha256 = entry.instSha256,
-                        dateAdded = System.currentTimeMillis(),
-                        isFavorite = false,
-                        isDownloaded = true
+                        dateAdded = old?.dateAdded ?: System.currentTimeMillis(),
+                        isFavorite = old?.isFavorite ?: false,
+                        isDownloaded = true,
+                        folderId = entry.folderId
                     )
                 )
                 downloadedCount += 1
@@ -678,11 +859,12 @@ class SyncManager(
             }
         }
 
-        // Only advance local contentVersion when all new entries succeeded so skipped songs retry later.
         if (skippedCount == 0) {
             prefs.contentVersion = remoteManifest.contentVersion
         }
         prefs.lastSyncAt = System.currentTimeMillis()
+        val summary = if (downloadedCount > 0) "\$downloadedCount hira vaovao" else "Tsy nisy vaovao"
+        settingsRepository.recordSyncAttempt(summary, downloadedCount, remoteManifest.contentVersion)
         SyncResult.Downloaded(downloadedCount)
     }
 
@@ -770,7 +952,13 @@ class SyncManager(
     summary: 'Periodic 12-hour WorkManager job honoring the Wi-Fi-only network constraint.',
     content: `package com.tonokira.voromahery.sync
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -779,6 +967,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.tonokira.voromahery.App
+import com.tonokira.voromahery.MainActivity
+import com.tonokira.voromahery.R
 import java.util.concurrent.TimeUnit
 
 class SyncWorker(
@@ -788,7 +978,11 @@ class SyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as App
-        return when (app.syncManager.sync()) {
+        val result = app.syncManager.sync()
+        if (result is SyncResult.Downloaded && result.count > 0 && app.settingsRepository.settings.value.notifNewSong) {
+            postNewSongsNotification(app, result.count)
+        }
+        return when (result) {
             is SyncResult.AlreadyUpToDate,
             is SyncResult.Downloaded -> Result.success()
             is SyncResult.NoInternet -> Result.retry()
@@ -796,21 +990,59 @@ class SyncWorker(
         }
     }
 
+    private fun postNewSongsNotification(context: Context, count: Int) {
+        val channelId = "tk_tev_new_songs"
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Hira vaovao", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra("open_route", "new")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            1001,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.tk_tev_emblem)
+            .setContentTitle("TononKira TEV")
+            .setContentText("\$count hira vaovao")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(1001, notif) }
+    }
+
     companion object {
         private const val UNIQUE_WORK_NAME = "tk_tev_periodic_sync"
 
-        fun schedulePeriodic(context: Context, wifiOnly: Boolean) {
+        fun schedulePeriodic(
+            context: Context,
+            enabled: Boolean = true,
+            intervalHours: Int = 12,
+            wifiOnly: Boolean = true
+        ) {
+            val wm = WorkManager.getInstance(context)
+            if (!enabled || intervalHours <= 0) {
+                wm.cancelUniqueWork(UNIQUE_WORK_NAME)
+                return
+            }
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(
                     if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
                 )
                 .build()
 
-            val request = PeriodicWorkRequestBuilder<SyncWorker>(12, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<SyncWorker>(intervalHours.toLong(), TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            wm.enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
                 ExistingPeriodicWorkPolicy.UPDATE,
                 request
@@ -892,9 +1124,13 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.tonokira.voromahery.data.HistoryEntity
+import com.tonokira.voromahery.data.SettingsRepository
+import com.tonokira.voromahery.data.SongDao
 import com.tonokira.voromahery.data.SongEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -913,18 +1149,38 @@ data class PlaybackUiState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
-    val repeatMode: Int = Player.REPEAT_MODE_OFF
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val playbackSpeed: Float = 1.0f,
+    val sleepRemainingMs: Long = 0L
 )
 
 object PlayerHolder {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
+    private var songDao: SongDao? = null
+    private var settingsRepo: SettingsRepository? = null
     private var queue: List<SongEntity> = emptyList()
     private var progressJob: Job? = null
+    private var sleepJob: Job? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    fun attach(dao: SongDao, settingsRepository: SettingsRepository) {
+        songDao = dao
+        settingsRepo = settingsRepository
+        val s = settingsRepository.settings.value
+        _state.value = _state.value.copy(
+            shuffleEnabled = s.shuffleDefault,
+            repeatMode = when (s.repeatMode) {
+                1 -> Player.REPEAT_MODE_ONE
+                2 -> Player.REPEAT_MODE_ALL
+                else -> Player.REPEAT_MODE_OFF
+            },
+            playbackSpeed = s.playbackSpeed
+        )
+    }
 
     fun connect(context: Context) {
         if (controller != null) return
@@ -938,11 +1194,23 @@ object PlayerHolder {
                 runCatching { future.get() }.onSuccess { mc ->
                     controller = mc
                     mc.addListener(listener)
+                    applyCurrentSettingsToController(mc)
                     startProgressTicker()
                 }
             },
             ContextCompat.getMainExecutor(context.applicationContext)
         )
+    }
+
+    private fun applyCurrentSettingsToController(mc: MediaController) {
+        val s = settingsRepo?.settings?.value ?: return
+        mc.shuffleModeEnabled = s.shuffleDefault
+        mc.repeatMode = when (s.repeatMode) {
+            1 -> Player.REPEAT_MODE_ONE
+            2 -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+        mc.playbackParameters = PlaybackParameters(s.playbackSpeed)
     }
 
     fun playSong(song: SongEntity, allSongs: List<SongEntity>) {
@@ -968,10 +1236,12 @@ object PlayerHolder {
                 .build()
         }
         val startIndex = allSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        applyCurrentSettingsToController(mc)
         mc.setMediaItems(items, startIndex, 0L)
         mc.prepare()
         mc.play()
         _state.value = _state.value.copy(currentSong = song, isPlaying = true, positionMs = 0L)
+        recordHistory(song.id)
     }
 
     fun togglePlayPause() {
@@ -1002,6 +1272,7 @@ object PlayerHolder {
         val mc = controller ?: return
         mc.shuffleModeEnabled = !mc.shuffleModeEnabled
         _state.value = _state.value.copy(shuffleEnabled = mc.shuffleModeEnabled)
+        settingsRepo?.update { it.copy(shuffleDefault = mc.shuffleModeEnabled) }
     }
 
     fun cycleRepeatMode() {
@@ -1013,6 +1284,38 @@ object PlayerHolder {
         }
         mc.repeatMode = next
         _state.value = _state.value.copy(repeatMode = next)
+        val prefVal = when (next) {
+            Player.REPEAT_MODE_ONE -> 1
+            Player.REPEAT_MODE_ALL -> 2
+            else -> 0
+        }
+        settingsRepo?.update { it.copy(repeatMode = prefVal) }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        controller?.playbackParameters = PlaybackParameters(clamped)
+        _state.value = _state.value.copy(playbackSpeed = clamped)
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            _state.value = _state.value.copy(sleepRemainingMs = 0L)
+            return
+        }
+        val endAt = System.currentTimeMillis() + minutes * 60L * 1000L
+        sleepJob = scope.launch {
+            while (true) {
+                val left = (endAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                _state.value = _state.value.copy(sleepRemainingMs = left)
+                if (left <= 0L) {
+                    controller?.pause()
+                    break
+                }
+                delay(1000L)
+            }
+        }
     }
 
     fun syncCurrentSongMetadata(updated: SongEntity) {
@@ -1028,10 +1331,18 @@ object PlayerHolder {
             queue = queue.filterNot { it.id == songId }
             _state.value = PlaybackUiState(
                 shuffleEnabled = _state.value.shuffleEnabled,
-                repeatMode = _state.value.repeatMode
+                repeatMode = _state.value.repeatMode,
+                playbackSpeed = _state.value.playbackSpeed
             )
         } else {
             queue = queue.filterNot { it.id == songId }
+        }
+    }
+
+    private fun recordHistory(songId: String) {
+        val dao = songDao ?: return
+        scope.launch(Dispatchers.IO) {
+            dao.recordHistory(HistoryEntity(songId = songId, playedAt = System.currentTimeMillis()))
         }
     }
 
@@ -1063,7 +1374,12 @@ object PlayerHolder {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val matched = queue.firstOrNull { it.id == mediaItem?.mediaId }
             if (matched != null) {
+                val autoNext = settingsRepo?.settings?.value?.autoNext ?: true
+                if (!autoNext && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    controller?.pause()
+                }
                 _state.value = _state.value.copy(currentSong = matched)
+                recordHistory(matched.id)
             }
         }
     }
@@ -1123,6 +1439,7 @@ import android.util.Base64
 import com.tonokira.voromahery.BuildConfig
 import com.tonokira.voromahery.data.SongEntity
 import com.tonokira.voromahery.sync.ContentManifest
+import com.tonokira.voromahery.sync.ManifestFolder
 import com.tonokira.voromahery.sync.ManifestParser
 import com.tonokira.voromahery.sync.ManifestSong
 import kotlinx.coroutines.Dispatchers
@@ -1141,7 +1458,8 @@ import java.util.concurrent.TimeUnit
 
 data class PublishResult(
     val songId: String,
-    val newContentVersion: Int
+    val newContentVersion: Int,
+    val folderId: String
 )
 
 class AdminUploader {
@@ -1162,6 +1480,7 @@ class AdminUploader {
         artist: String,
         lyricsBytes: ByteArray,
         instBytes: ByteArray,
+        folderId: String = "",
         onStep: (String) -> Unit
     ): Result<PublishResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1203,13 +1522,15 @@ class AdminUploader {
                 instFile = instPath,
                 lyricsSha256 = lyricsSha,
                 instSha256 = instSha,
-                sizeBytes = (lyricsBytes.size + instBytes.size).toLong()
+                sizeBytes = (lyricsBytes.size + instBytes.size).toLong(),
+                folderId = folderId
             )
             val updatedManifest = ContentManifest(
                 schemaVersion = 1,
                 contentVersion = newVersion,
                 updatedAt = isoNow(),
-                songs = updatedSongs
+                songs = updatedSongs,
+                folders = currentManifest.folders
             )
 
             onStep("Publishing manifest v\$newVersion...")
@@ -1221,7 +1542,67 @@ class AdminUploader {
                 existingSha = manifestSha
             )
 
-            PublishResult(songId = songId, newContentVersion = newVersion)
+            PublishResult(songId = songId, newContentVersion = newVersion, folderId = folderId)
+        }
+    }
+
+    suspend fun publishFolder(
+        pat: String,
+        name: String,
+        onStep: (String) -> Unit
+    ): Result<Pair<ManifestFolder, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            onStep("Updating folders in manifest.json...")
+            val (manifestSha, currentManifest) = fetchManifest(pat)
+            val folder = ManifestFolder(
+                id = "dosie_" + UUID.randomUUID().toString().replace("-", "").take(8),
+                name = name.trim(),
+                createdAt = System.currentTimeMillis()
+            )
+            val newVersion = currentManifest.contentVersion + 1
+            val updatedManifest = currentManifest.copy(
+                contentVersion = newVersion,
+                updatedAt = isoNow(),
+                folders = currentManifest.folders + folder
+            )
+            putFile(
+                pat = pat,
+                repoPath = "manifest.json",
+                bytes = ManifestParser.toJson(updatedManifest).toByteArray(Charsets.UTF_8),
+                message = "Add folder \${folder.name} (v\$newVersion)",
+                existingSha = manifestSha
+            )
+            folder to newVersion
+        }
+    }
+
+    suspend fun deleteFolder(
+        pat: String,
+        folderId: String,
+        folderName: String,
+        onStep: (String) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            onStep("Removing folder from manifest.json...")
+            val (manifestSha, currentManifest) = fetchManifest(pat)
+            val newVersion = currentManifest.contentVersion + 1
+            val updatedSongs = currentManifest.songs.map { s ->
+                if (s.folderId == folderId) s.copy(folderId = "") else s
+            }
+            val updatedManifest = currentManifest.copy(
+                contentVersion = newVersion,
+                updatedAt = isoNow(),
+                songs = updatedSongs,
+                folders = currentManifest.folders.filterNot { it.id == folderId }
+            )
+            putFile(
+                pat = pat,
+                repoPath = "manifest.json",
+                bytes = ManifestParser.toJson(updatedManifest).toByteArray(Charsets.UTF_8),
+                message = "Delete folder \$folderName (v\$newVersion)",
+                existingSha = manifestSha
+            )
+            newVersion
         }
     }
 
@@ -1252,7 +1633,8 @@ class AdminUploader {
                 schemaVersion = 1,
                 contentVersion = newVersion,
                 updatedAt = isoNow(),
-                songs = remainingSongs
+                songs = remainingSongs,
+                folders = currentManifest.folders
             )
 
             putFile(

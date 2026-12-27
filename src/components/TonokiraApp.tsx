@@ -1,20 +1,28 @@
 import {
+  AlertCircle,
   ArrowLeft,
+  CheckCircle2,
+  FileText,
+  Folder,
   Heart,
+  ListMusic,
   Lock,
+  Menu,
   Monitor,
   Music,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Repeat,
   Repeat1,
   Search,
-  Settings,
+  ShieldCheck,
   Shuffle,
   SkipBack,
   SkipForward,
   Smartphone,
+  Timer,
   Trash2,
   Upload,
   X,
@@ -26,24 +34,135 @@ import {
   BUNDLED_SONGS,
   INITIAL_CONTENT_VERSION,
   REMOTE_SYNC_NEW_SONGS,
-  formatBytes,
   formatTime,
   getGradientForSong,
   type SongItem,
 } from '../data/songsData';
 import { PREVIEW_DEFAULT_ADMIN_PASSPHRASE, sha256FileHex, sha256Hex } from '../utils/crypto';
 import { GradientArt } from './GradientArt';
+import {
+  AboutScreenView,
+  ArtistsScreenView,
+  HelpScreenView,
+  HistoryScreenView,
+  PlaylistsScreenView,
+  SettingsScreenView,
+  SyncScreenView,
+  type PreviewFolder,
+  type PreviewHistoryEntry,
+  type PreviewPlaylist,
+  type PreviewSettings,
+  type PreviewSyncLog,
+} from './TonokiraExtraScreens';
+import { TonokiraSidebar, type PaletteTokens, type SidebarRoute } from './TonokiraSidebar';
 import { WaveformCanvas } from './WaveformCanvas';
 
-type FilterMode = 'all' | 'favorites' | 'new' | 'instrumental';
-type RepeatMode = 'off' | 'all' | 'one';
-type AppScreen = 'main' | 'player' | 'settings' | 'admin-login' | 'admin-panel';
+type AppScreen =
+  | SidebarRoute
+  | 'player'
+  | 'artist-detail'
+  | 'playlist-detail'
+  | 'folder-detail'
+  | 'admin-login'
+  | 'admin-panel';
 
 const FAV_STORAGE_KEY = 'tk_tev_favorites_v1';
 const CUSTOM_SONGS_KEY = 'tk_tev_custom_songs_v1';
 const DELETED_SONGS_KEY = 'tk_tev_deleted_songs_v1';
 const VERSION_STORAGE_KEY = 'tk_tev_content_version_v1';
 const ADMIN_HASH_KEY = 'tk_tev_admin_hash_v1';
+const FOLDERS_KEY = 'tk_tev_folders_v1';
+const PLAYLISTS_KEY = 'tk_tev_playlists_v1';
+const HISTORY_KEY = 'tk_tev_history_v1';
+const SETTINGS_KEY = 'tk_tev_settings_v1';
+const SYNC_LOGS_KEY = 'tk_tev_sync_logs_v1';
+const LAST_SYNC_KEY = 'tk_tev_last_sync_v1';
+
+const DEFAULT_SETTINGS: PreviewSettings = {
+  syncAuto: true,
+  syncIntervalHours: 12,
+  syncWifiOnly: true,
+  syncOnOpen: true,
+  accentColor: 'lavande',
+  themeMode: 'dark',
+  lyricsFontSize: 15,
+  lyricsLineHeight: 1.5,
+  lyricsAutoScroll: false,
+  keepScreenOn: true,
+  animateButtons: true,
+  autoNext: true,
+  shuffleDefault: false,
+  repeatMode: 'off',
+  playbackSpeed: 1,
+  sleepTimerDefault: 0,
+  notifNewSong: true,
+  notifPlayback: true,
+};
+
+function getPaletteTokens(settings: PreviewSettings): PaletteTokens {
+  const accents: Record<
+    PreviewSettings['accentColor'],
+    Pick<
+      PaletteTokens,
+      'primary' | 'primaryContainer' | 'onPrimaryContainer' | 'secondary' | 'secondaryContainer'
+    >
+  > = {
+    lavande: {
+      primary: '#B794F6',
+      primaryContainer: '#4C1D95',
+      onPrimaryContainer: '#E9D5FF',
+      secondary: '#F472B6',
+      secondaryContainer: '#831843',
+    },
+    mavokely: {
+      primary: '#F472B6',
+      primaryContainer: '#831843',
+      onPrimaryContainer: '#FCE7F3',
+      secondary: '#FB7185',
+      secondaryContainer: '#881337',
+    },
+    maintso: {
+      primary: '#34D399',
+      primaryContainer: '#065F46',
+      onPrimaryContainer: '#D1FAE5',
+      secondary: '#10B981',
+      secondaryContainer: '#064E3B',
+    },
+    volamena: {
+      primary: '#FBBF24',
+      primaryContainer: '#78350F',
+      onPrimaryContainer: '#FEF3C7',
+      secondary: '#F59E0B',
+      secondaryContainer: '#92400E',
+    },
+  };
+
+  const bgs: Record<
+    PreviewSettings['themeMode'],
+    Pick<PaletteTokens, 'background' | 'surface' | 'surfaceVariant' | 'outline'>
+  > = {
+    dark: {
+      background: '#0F0F19',
+      surface: '#1C1C2B',
+      surfaceVariant: '#2A2A3D',
+      outline: '#3F3F55',
+    },
+    amoled: {
+      background: '#000000',
+      surface: '#0D0D14',
+      surfaceVariant: '#1A1A26',
+      outline: '#2E2E40',
+    },
+    night_blue: {
+      background: '#0A1120',
+      surface: '#131D33',
+      surfaceVariant: '#1E2B47',
+      outline: '#334466',
+    },
+  };
+
+  return { ...accents[settings.accentColor], ...bgs[settings.themeMode] };
+}
 
 interface ToastMessage {
   text: string;
@@ -53,6 +172,25 @@ interface ToastMessage {
 export function TonokiraApp() {
   const [viewLayout, setViewLayout] = useState<'desktop' | 'phone'>('desktop');
   const [screen, setScreen] = useState<AppScreen>('main');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Navigation context
+  const [selectedArtist, setSelectedArtist] = useState('');
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState('');
+  const [selectedFolderViewId, setSelectedFolderViewId] = useState('');
+  const [selectedFolderChip, setSelectedFolderChip] = useState('');
+  const [playlistSheetSongId, setPlaylistSheetSongId] = useState<string | null>(null);
+
+  // Persisted settings
+  const [settings, setSettings] = useState<PreviewSettings>(() => {
+    try {
+      const saved = window.localStorage.getItem(SETTINGS_KEY);
+      return saved ? { ...DEFAULT_SETTINGS, ...JSON.parse(saved) } : DEFAULT_SETTINGS;
+    } catch {
+      return DEFAULT_SETTINGS;
+    }
+  });
+  const palette = useMemo(() => getPaletteTokens(settings), [settings]);
 
   // Persisted favorites
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
@@ -83,6 +221,54 @@ export function TonokiraApp() {
     }
   });
 
+  // Persisted Admin-created genre folders
+  const [folders, setFolders] = useState<PreviewFolder[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(FOLDERS_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Persisted user playlists
+  const [playlists, setPlaylists] = useState<PreviewPlaylist[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(PLAYLISTS_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Persisted history
+  const [history, setHistory] = useState<PreviewHistoryEntry[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(HISTORY_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Sync logs
+  const [syncLogs, setSyncLogs] = useState<PreviewSyncLog[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(SYNC_LOGS_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [lastSyncAt, setLastSyncAt] = useState<number>(() => {
+    try {
+      return Number(window.localStorage.getItem(LAST_SYNC_KEY)) || 0;
+    } catch {
+      return 0;
+    }
+  });
+
   const [contentVersion, setContentVersion] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem(VERSION_STORAGE_KEY));
@@ -100,11 +286,7 @@ export function TonokiraApp() {
   }, [extraSongs, deletedSongIds, favoriteIds]);
 
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterMode>('all');
   const [isSyncing, setIsSyncing] = useState(false);
-  const [wifiOnlySync, setWifiOnlySync] = useState(false);
-  const [simulateOffline, setSimulateOffline] = useState(false);
-  const [cacheKb, setCacheKb] = useState(248.6);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   // Playback state
@@ -112,10 +294,12 @@ export function TonokiraApp() {
   const [hasLoadedTrack, setHasLoadedTrack] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [positionSec, setPositionSec] = useState(0);
-  const [shuffleEnabled, setShuffleEnabled] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [shuffleEnabled, setShuffleEnabled] = useState(settings.shuffleDefault);
+  const [repeatMode, setRepeatMode] = useState<PreviewSettings['repeatMode']>(settings.repeatMode);
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekPreviewSec, setSeekPreviewSec] = useState(0);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
+  const lyricsRef = useRef<HTMLDivElement | null>(null);
 
   // Hidden 5-tap admin access state
   const logoTapsRef = useRef<number[]>([]);
@@ -123,12 +307,17 @@ export function TonokiraApp() {
   const [adminPat, setAdminPat] = useState('');
   const [adminTitle, setAdminTitle] = useState('');
   const [adminArtist, setAdminArtist] = useState('');
+  const [adminFolderId, setAdminFolderId] = useState('');
+  const [newFolderName, setNewFolderName] = useState('');
   const [adminLyricsFile, setAdminLyricsFile] = useState<File | null>(null);
   const [adminInstFile, setAdminInstFile] = useState<File | null>(null);
   const [adminPublishing, setAdminPublishing] = useState(false);
   const [adminStepMessage, setAdminStepMessage] = useState('');
   const [adminStepSuccess, setAdminStepSuccess] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+  const [adminTab, setAdminTab] = useState<'upload' | 'folders' | 'songs' | 'security'>('upload');
+  const [adminSongSearch, setAdminSongSearch] = useState('');
   const [currentAdminPassInput, setCurrentAdminPassInput] = useState('');
   const [newAdminPassInput, setNewAdminPassInput] = useState('');
   const [confirmAdminPassInput, setConfirmAdminPassInput] = useState('');
@@ -144,23 +333,73 @@ export function TonokiraApp() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // Persist state slices
   useEffect(() => {
     try {
       window.localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favoriteIds));
-    } catch {
-      // Ignore storage failure
-    }
-  }, [favoriteIds]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(CUSTOM_SONGS_KEY, JSON.stringify(extraSongs));
       window.localStorage.setItem(DELETED_SONGS_KEY, JSON.stringify(deletedSongIds));
       window.localStorage.setItem(VERSION_STORAGE_KEY, String(contentVersion));
+      window.localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
+      window.localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(playlists));
+      window.localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      window.localStorage.setItem(SYNC_LOGS_KEY, JSON.stringify(syncLogs));
+      window.localStorage.setItem(LAST_SYNC_KEY, String(lastSyncAt));
     } catch {
       // Ignore storage failure
     }
-  }, [extraSongs, deletedSongIds, contentVersion]);
+  }, [
+    favoriteIds,
+    extraSongs,
+    deletedSongIds,
+    contentVersion,
+    folders,
+    playlists,
+    history,
+    settings,
+    syncLogs,
+    lastSyncAt,
+  ]);
+
+  const updateSettings = (patch: Partial<PreviewSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.shuffleDefault !== undefined) setShuffleEnabled(patch.shuffleDefault);
+      if (patch.repeatMode !== undefined) setRepeatMode(patch.repeatMode);
+      if (patch.sleepTimerDefault !== undefined) {
+        setSleepRemainingSec(patch.sleepTimerDefault > 0 ? patch.sleepTimerDefault * 60 : 0);
+      }
+      return next;
+    });
+  };
+
+  // Sleep timer countdown
+  useEffect(() => {
+    if (sleepRemainingSec <= 0) return;
+    const t = window.setInterval(() => {
+      setSleepRemainingSec((s) => {
+        if (s <= 1) {
+          instrumentalEngine.pause();
+          setIsPlaying(false);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [sleepRemainingSec > 0]);
+
+  // Auto-scroll lyrics when playing
+  useEffect(() => {
+    if (screen !== 'player' || !isPlaying || !settings.lyricsAutoScroll) return;
+    const t = window.setInterval(() => {
+      if (lyricsRef.current) {
+        lyricsRef.current.scrollTop += 1;
+      }
+    }, 65);
+    return () => window.clearInterval(t);
+  }, [screen, isPlaying, settings.lyricsAutoScroll]);
 
   const filteredSongs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -169,14 +408,35 @@ export function TonokiraApp() {
         !q ||
         song.title.toLowerCase().includes(q) ||
         song.artist.toLowerCase().includes(q);
-      const matchesFilter =
-        filter === 'all' ||
-        (filter === 'favorites' && song.isFavorite) ||
-        (filter === 'new' && Boolean(song.isNew)) ||
-        (filter === 'instrumental' && song.isDownloaded);
-      return matchesQuery && matchesFilter;
+      if (!matchesQuery) return false;
+
+      if (screen === 'favorites') return song.isFavorite;
+      if (screen === 'new') return Boolean(song.isNew) || Date.now() - song.dateAdded < 7 * 86400000;
+      if (screen === 'instrumentals') {
+        return song.isDownloaded && (!selectedFolderChip || song.folderId === selectedFolderChip);
+      }
+      if (screen === 'artist-detail') {
+        return (song.artist.trim() || 'Tanora TEV') === selectedArtist;
+      }
+      if (screen === 'playlist-detail') {
+        const pl = playlists.find((p) => p.id === selectedPlaylistId);
+        return pl ? pl.songIds.includes(song.id) : false;
+      }
+      if (screen === 'folder-detail') {
+        return song.folderId === selectedFolderViewId;
+      }
+      return !selectedFolderChip || song.folderId === selectedFolderChip;
     });
-  }, [songs, query, filter]);
+  }, [
+    songs,
+    query,
+    screen,
+    selectedFolderChip,
+    selectedArtist,
+    playlists,
+    selectedPlaylistId,
+    selectedFolderViewId,
+  ]);
 
   const currentSong = useMemo(
     () => songs.find((s) => s.id === currentSongId) ?? songs[0] ?? BUNDLED_SONGS[0],
@@ -185,11 +445,19 @@ export function TonokiraApp() {
 
   const activeGradient = getGradientForSong(currentSong.id);
 
+  const recordHistory = useCallback((songId: string) => {
+    setHistory((prev) => [
+      { songId, playedAt: Date.now() },
+      ...prev.filter((h) => h.songId !== songId),
+    ].slice(0, 50));
+  }, []);
+
   const playSong = useCallback(
-    (song: SongItem, openPlayerOnMobile = false) => {
+    (song: SongItem, openPlayerOnClick = false) => {
       setHasLoadedTrack(true);
+      recordHistory(song.id);
       if (song.id === currentSongId && hasLoadedTrack) {
-        if (isPlaying) {
+        if (isPlaying && !openPlayerOnClick) {
           instrumentalEngine.pause();
           setIsPlaying(false);
         } else {
@@ -202,11 +470,11 @@ export function TonokiraApp() {
         instrumentalEngine.loadAndPlay(song, 0);
         setIsPlaying(true);
       }
-      if (openPlayerOnMobile) {
+      if (openPlayerOnClick) {
         setScreen('player');
       }
     },
-    [currentSongId, hasLoadedTrack, isPlaying]
+    [currentSongId, hasLoadedTrack, isPlaying, recordHistory]
   );
 
   const togglePlayPause = useCallback(() => {
@@ -226,6 +494,7 @@ export function TonokiraApp() {
   const skipTrack = useCallback(
     (direction: 1 | -1) => {
       const list = filteredSongs.length > 0 ? filteredSongs : songs;
+      if (list.length === 0) return;
       const idx = list.findIndex((s) => s.id === currentSongId);
       let nextIdx = 0;
       if (direction === -1 && positionSec > 3) {
@@ -244,28 +513,27 @@ export function TonokiraApp() {
       setCurrentSongId(next.id);
       setHasLoadedTrack(true);
       setPositionSec(0);
+      recordHistory(next.id);
       instrumentalEngine.loadAndPlay(next, 0);
       setIsPlaying(true);
     },
-    [filteredSongs, songs, currentSongId, positionSec, shuffleEnabled]
+    [filteredSongs, songs, currentSongId, positionSec, shuffleEnabled, recordHistory]
   );
 
-  // Wire track end handler
   useEffect(() => {
     instrumentalEngine.setOnEnded(() => {
       if (repeatMode === 'one') {
         instrumentalEngine.loadAndPlay(currentSong, 0);
         setIsPlaying(true);
         setPositionSec(0);
-      } else if (repeatMode === 'all' || songs.length > 1) {
+      } else if (settings.autoNext && (repeatMode === 'all' || songs.length > 1)) {
         skipTrack(1);
       } else {
         setIsPlaying(false);
       }
     });
-  }, [repeatMode, currentSong, songs.length, skipTrack]);
+  }, [repeatMode, settings.autoNext, currentSong, songs.length, skipTrack]);
 
-  // 250ms playback progress ticker matching Media3 PlayerHolder
   useEffect(() => {
     if (!isPlaying || isSeeking) return;
     const timer = window.setInterval(() => {
@@ -274,7 +542,6 @@ export function TonokiraApp() {
     return () => window.clearInterval(timer);
   }, [isPlaying, isSeeking]);
 
-  // Clean up audio on unmount
   useEffect(() => {
     return () => {
       instrumentalEngine.pause();
@@ -290,19 +557,16 @@ export function TonokiraApp() {
   const handleManualSync = async () => {
     if (isSyncing) return;
     setIsSyncing(true);
-    await new Promise((r) => window.setTimeout(r, 750));
+    await new Promise((r) => window.setTimeout(r, 650));
 
-    if (simulateOffline) {
-      setIsSyncing(false);
-      showToast('Tsy misy internet', 'warning');
-      return;
-    }
-
+    const now = Date.now();
     const existingIds = new Set(songs.map((s) => s.id));
     const missing = REMOTE_SYNC_NEW_SONGS.filter((s) => !existingIds.has(s.id));
 
+    setLastSyncAt(now);
     if (missing.length === 0) {
       setIsSyncing(false);
+      setSyncLogs((prev) => [{ ts: now, outcome: 'Efa nohavaozina', added: 0 }, ...prev].slice(0, 5));
       showToast('Efa nohavaozina', 'info');
       return;
     }
@@ -310,6 +574,9 @@ export function TonokiraApp() {
     setExtraSongs((prev) => [...missing, ...prev]);
     setContentVersion((v) => v + 1);
     setIsSyncing(false);
+    setSyncLogs((prev) =>
+      [{ ts: now, outcome: `${missing.length} hira vaovao`, added: missing.length }, ...prev].slice(0, 5)
+    );
     showToast(`${missing.length} hira vaovao`, 'success');
   };
 
@@ -332,7 +599,7 @@ export function TonokiraApp() {
       const override = window.localStorage.getItem(ADMIN_HASH_KEY);
       if (override && override.length === 64) return override;
     } catch {
-      // Ignore storage error
+      // Ignore
     }
     return sha256Hex(PREVIEW_DEFAULT_ADMIN_PASSPHRASE);
   };
@@ -363,51 +630,73 @@ export function TonokiraApp() {
       return;
     }
     if (newAdminPassInput.length < 6) {
-      setPasswordStatus({ text: 'Minimum 6 caractères requis.', ok: false });
+      setPasswordStatus({ text: 'Tokony ho 6 litera farafahakeliny.', ok: false });
       return;
     }
     if (newAdminPassInput !== confirmAdminPassInput) {
-      setPasswordStatus({ text: 'Les deux nouveaux mots de passe ne correspondent pas.', ok: false });
+      setPasswordStatus({ text: 'Tsy mitovy ny tenimiafina vaovao.', ok: false });
       return;
     }
     const newHash = await sha256Hex(newAdminPassInput);
     try {
       window.localStorage.setItem(ADMIN_HASH_KEY, newHash);
     } catch {
-      // Ignore storage error
+      // Ignore
     }
     setCurrentAdminPassInput('');
     setNewAdminPassInput('');
     setConfirmAdminPassInput('');
-    setPasswordStatus({ text: 'Mot de passe admin mis à jour (SHA-256).', ok: true });
-    showToast('Mot de passe modifié', 'success');
+    setPasswordStatus({ text: 'Voahova ny tenimiafina admin.', ok: true });
+    showToast('Voahova ny tenimiafina', 'success');
+  };
+
+  const handleAdminCreateFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    const id = `dosie_${Math.random().toString(36).slice(2, 9)}`;
+    setFolders((prev) => [...prev, { id, name: clean }]);
+    setAdminFolderId(id);
+    setNewFolderName('');
+    setContentVersion((v) => v + 1);
+    setAdminStepSuccess(true);
+    setAdminStepMessage(`Voamorona ny dosie « ${clean} ».`);
+    showToast(`Dosie ${clean} voamorona`, 'success');
+  };
+
+  const handleAdminDeleteFolder = (folder: PreviewFolder) => {
+    setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+    setExtraSongs((prev) =>
+      prev.map((s) => (s.folderId === folder.id ? { ...s, folderId: undefined } : s))
+    );
+    if (adminFolderId === folder.id) setAdminFolderId('');
+    if (selectedFolderChip === folder.id) setSelectedFolderChip('');
+    setContentVersion((v) => v + 1);
+    setAdminStepSuccess(true);
+    setAdminStepMessage(`Voafafa ny dosie « ${folder.name} ».`);
+    showToast('Dosie voafafa', 'info');
   };
 
   const handleAdminPublish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminTitle.trim() || !adminLyricsFile) {
       setAdminStepSuccess(false);
-      setAdminStepMessage('Veuillez saisir le titre et sélectionner un fichier de paroles (.txt). Le PAT GitHub et le .mp3 sont optionnels en aperçu.');
+      setAdminStepMessage('Fenoy ny lohateny sy fidio ny fichier tononkira (.txt).');
       return;
     }
     setAdminPublishing(true);
     setAdminStepSuccess(false);
+    setAdminStepMessage('Mamaky fichiers...');
 
-    setAdminStepMessage('Computing SHA-256 checksums...');
     const lyricsText = await adminLyricsFile.text();
     const lyricsHash = await sha256FileHex(adminLyricsFile);
     const instHash = adminInstFile
       ? await sha256FileHex(adminInstFile)
       : await sha256Hex(`${adminTitle}-inst`);
-    await new Promise((r) => window.setTimeout(r, 420));
-
-    setAdminStepMessage('Uploading lyrics (.txt) & instrumental (.mp3) via GitHub Contents API...');
-    await new Promise((r) => window.setTimeout(r, 520));
+    await new Promise((r) => window.setTimeout(r, 450));
 
     const newId = `hira_${Math.random().toString(36).slice(2, 10)}`;
     const nextVersion = contentVersion + 1;
-    setAdminStepMessage(`Publishing manifest.json v${nextVersion}...`);
-    await new Promise((r) => window.setTimeout(r, 420));
 
     const publishedSong: SongItem = {
       id: newId,
@@ -424,6 +713,7 @@ export function TonokiraApp() {
       isFavorite: false,
       isDownloaded: true,
       isNew: true,
+      folderId: adminFolderId || undefined,
       bpm: 90,
       keyRootHz: 261.63,
       chords: [
@@ -438,7 +728,7 @@ export function TonokiraApp() {
     setContentVersion(nextVersion);
     setAdminPublishing(false);
     setAdminStepSuccess(true);
-    setAdminStepMessage(`Published ${newId} (manifest v${nextVersion}). Available immediately in library.`);
+    setAdminStepMessage(`Voalefa ${newId} (manifest v${nextVersion}).`);
     setAdminTitle('');
     setAdminArtist('');
     setAdminLyricsFile(null);
@@ -452,56 +742,86 @@ export function TonokiraApp() {
       instrumentalEngine.stop();
       setIsPlaying(false);
       setPositionSec(0);
-      if (remaining.length > 0) {
-        setCurrentSongId(remaining[0].id);
-      } else {
-        setHasLoadedTrack(false);
-      }
+      if (remaining.length > 0) setCurrentSongId(remaining[0].id);
+      else setHasLoadedTrack(false);
     }
     setExtraSongs((prev) => prev.filter((s) => s.id !== song.id));
     setDeletedSongIds((prev) => (prev.includes(song.id) ? prev : [...prev, song.id]));
     setFavoriteIds((prev) => prev.filter((id) => id !== song.id));
-    const nextVersion = contentVersion + 1;
-    setContentVersion(nextVersion);
+    setContentVersion((v) => v + 1);
     setConfirmDeleteId(null);
     setAdminStepSuccess(true);
-    setAdminStepMessage(`Chanson « ${song.title} » supprimée (manifest v${nextVersion}).`);
+    setAdminStepMessage(`Voafafa « ${song.title} ».`);
     showToast('Hira voafafa', 'info');
+  };
+
+  const handleCreatePlaylist = (name: string) => {
+    const id = `pl_${Math.random().toString(36).slice(2, 9)}`;
+    setPlaylists((prev) => [...prev, { id, name, songIds: [] }]);
+    showToast(`Playlist « ${name} » voamorona`, 'success');
+  };
+
+  const handleAddSongToPlaylist = (playlistId: string, songId: string) => {
+    setPlaylists((prev) =>
+      prev.map((p) =>
+        p.id === playlistId && !p.songIds.includes(songId)
+          ? { ...p, songIds: [...p.songIds, songId] }
+          : p
+      )
+    );
+    const pl = playlists.find((p) => p.id === playlistId);
+    showToast(`Voampiditra ao amin'ny ${pl?.name ?? 'playlist'}`, 'success');
+    setPlaylistSheetSongId(null);
+  };
+
+  const navigateFromSidebar = (route: SidebarRoute) => {
+    setDrawerOpen(false);
+    setSelectedFolderChip('');
+    setQuery('');
+    setScreen(route);
   };
 
   const displayedPosition = isSeeking ? seekPreviewSec : positionSec;
   const progressFraction =
-    currentSong.durationSec > 0 ? Math.min(1, Math.max(0, displayedPosition / currentSong.durationSec)) : 0;
+    currentSong.durationSec > 0
+      ? Math.min(1, Math.max(0, displayedPosition / currentSong.durationSec))
+      : 0;
+  const totalStorageBytes = songs.reduce((acc, s) => acc + s.sizeBytes, 0);
 
-  const filterButtons: { id: FilterMode; label: string }[] = [
-    { id: 'all', label: 'Rehetra' },
-    { id: 'favorites', label: 'Ankafizina' },
-    { id: 'new', label: 'Vaovao' },
-    { id: 'instrumental', label: 'Instrumentale' },
-  ];
+  const catalogHeaderTitle =
+    screen === 'favorites'
+      ? 'Tianao'
+      : screen === 'new'
+      ? 'Vao haingana'
+      : screen === 'instrumentals'
+      ? 'Instrumentale'
+      : screen === 'artist-detail'
+      ? selectedArtist
+      : screen === 'playlist-detail'
+      ? playlists.find((p) => p.id === selectedPlaylistId)?.name ?? 'Playlist'
+      : screen === 'folder-detail'
+      ? folders.find((f) => f.id === selectedFolderViewId)?.name ?? 'Dosie'
+      : null;
 
-  // Reusable inner Player panel (used docked on desktop OR full-screen in phone mode)
-  const renderPlayerSurface = (showBackButton: boolean) => (
+  const isDetailCatalog =
+    screen === 'artist-detail' || screen === 'playlist-detail' || screen === 'folder-detail';
+
+  const renderPlayerSurface = () => (
     <div
-      className="relative flex flex-col h-full overflow-hidden rounded-[28px] border border-[#3F3F55]/50"
+      className="relative flex flex-col h-full overflow-hidden"
       style={{
-        background: `linear-gradient(180deg, ${activeGradient.from}48 0%, #0F0F19 42%, #0F0F19 100%)`,
+        background: `linear-gradient(180deg, ${activeGradient.from}48 0%, ${palette.background} 42%, ${palette.background} 100%)`,
       }}
     >
-      {/* Top Bar */}
       <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2 shrink-0">
-        {showBackButton ? (
-          <button
-            type="button"
-            onClick={() => setScreen('main')}
-            className="flex h-11 w-11 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-white/10 transition-colors shrink-0"
-            aria-label="Hiverina"
-          >
-            <ArrowLeft size={20} />
-          </button>
-        ) : (
-          <div className="w-11 shrink-0" />
-        )}
+        <button
+          type="button"
+          onClick={() => setScreen('main')}
+          className="flex h-11 w-11 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-white/10 transition-colors shrink-0"
+          aria-label="Hiverina"
+        >
+          <ArrowLeft size={20} />
+        </button>
 
         <div className="min-w-0 flex-1 text-center">
           <h2 className="font-display text-base font-bold text-[#E8E6F0] truncate">
@@ -510,58 +830,75 @@ export function TonokiraApp() {
           <p className="text-xs text-[#A0A0B8] truncate">{currentSong.artist}</p>
         </div>
 
+        {sleepRemainingSec > 0 && (
+          <span
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium tabular-nums"
+            style={{
+              backgroundColor: `${palette.primaryContainer}99`,
+              color: palette.onPrimaryContainer,
+            }}
+          >
+            <Timer size={12} />
+            {formatTime(sleepRemainingSec)}
+          </span>
+        )}
+
         <button
           type="button"
           onClick={() => toggleFavorite(currentSong.id)}
           className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/10 transition-colors shrink-0"
-          aria-label="Ankafizina"
+          aria-label="Tianao"
         >
           <Heart
             size={20}
-            className={
-              currentSong.isFavorite
-                ? 'fill-[#F472B6] text-[#F472B6]'
-                : 'text-[#A0A0B8]'
-            }
+            className={currentSong.isFavorite ? 'fill-[#F472B6] text-[#F472B6]' : 'text-[#A0A0B8]'}
           />
         </button>
       </div>
 
-      {/* Centered Gradient Artwork with subtle spin halo */}
       <div className="flex flex-col items-center pt-3 pb-4 px-5 shrink-0">
         <GradientArt
           id={currentSong.id}
-          size={showBackButton ? 116 : 128}
+          size={116}
           cornerRadius={26}
           elevated
-          spinHalo={isPlaying}
+          spinHalo={isPlaying && settings.animateButtons}
         />
       </div>
 
-      {/* Full Scrollable Tononkira Lyrics Panel */}
-      <div className="mx-4 flex-1 min-h-[180px] overflow-y-auto rounded-[24px] bg-[#1C1C2B]/78 backdrop-blur-sm p-5 sm:p-6">
-        <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-[#B794F6] mb-3">
+      <div
+        ref={lyricsRef}
+        className="mx-4 flex-1 min-h-[160px] overflow-y-auto rounded-[24px] p-5 sm:p-6"
+        style={{ backgroundColor: `${palette.surface}CC` }}
+      >
+        <div
+          className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider mb-3"
+          style={{ color: palette.primary }}
+        >
           <Music size={13} aria-hidden="true" />
           <span>TONONKIRA</span>
         </div>
         {currentSong.lyrics.trim() ? (
-          <p className="whitespace-pre-line text-[15.5px] leading-[1.72] text-[#E8E6F0] max-w-[64ch]">
+          <p
+            className="whitespace-pre-line text-[#E8E6F0] max-w-[64ch]"
+            style={{
+              fontSize: `${settings.lyricsFontSize}px`,
+              lineHeight: settings.lyricsLineHeight,
+            }}
+          >
             {currentSong.lyrics}
           </p>
         ) : (
-          <p className="text-sm text-[#A0A0B8]">
-            Tsy misy tononkira ho an&apos;ity hira ity.
-          </p>
+          <p className="text-sm text-[#A0A0B8]">Tsy misy tononkira ho an&apos;ity hira ity.</p>
         )}
       </div>
 
-      {/* Waveform + Progress + Transport Controls */}
       <div className="px-5 pt-4 pb-5 shrink-0">
         <WaveformCanvas
           isPlaying={isPlaying}
           progressFraction={progressFraction}
           accentColor={activeGradient.accent}
-          barCount={showBackButton ? 34 : 44}
+          barCount={36}
           height={24}
         />
 
@@ -581,7 +918,7 @@ export function TonokiraApp() {
             max={currentSong.durationSec}
             step={0.5}
             value={displayedPosition}
-            aria-label="Seek position"
+            aria-label="Toerana"
             style={{ ['--slider-accent' as string]: activeGradient.accent }}
             onChange={(e) => {
               setIsSeeking(true);
@@ -594,12 +931,6 @@ export function TonokiraApp() {
               setIsSeeking(false);
             }}
             onTouchEnd={(e) => {
-              const v = Number((e.target as HTMLInputElement).value);
-              instrumentalEngine.seek(v);
-              setPositionSec(v);
-              setIsSeeking(false);
-            }}
-            onKeyUp={(e) => {
               const v = Number((e.target as HTMLInputElement).value);
               instrumentalEngine.seek(v);
               setPositionSec(v);
@@ -618,9 +949,11 @@ export function TonokiraApp() {
           <button
             type="button"
             onClick={() => setShuffleEnabled((s) => !s)}
-            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-              shuffleEnabled ? 'text-[#B794F6] bg-[#4C1D95]/40' : 'text-[#A0A0B8] hover:text-[#E8E6F0]'
-            }`}
+            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors"
+            style={{
+              color: shuffleEnabled ? palette.primary : '#A0A0B8',
+              backgroundColor: shuffleEnabled ? `${palette.primaryContainer}66` : 'transparent',
+            }}
             aria-label="Shuffle"
           >
             <Shuffle size={18} />
@@ -662,10 +995,13 @@ export function TonokiraApp() {
             onClick={() =>
               setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))
             }
-            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-              repeatMode !== 'off' ? 'text-[#B794F6] bg-[#4C1D95]/40' : 'text-[#A0A0B8] hover:text-[#E8E6F0]'
-            }`}
-            aria-label="Repeat"
+            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors"
+            style={{
+              color: repeatMode !== 'off' ? palette.primary : '#A0A0B8',
+              backgroundColor:
+                repeatMode !== 'off' ? `${palette.primaryContainer}66` : 'transparent',
+            }}
+            aria-label="Famerina"
           >
             {repeatMode === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
           </button>
@@ -674,113 +1010,15 @@ export function TonokiraApp() {
     </div>
   );
 
-  // Settings Screen
-  const renderSettingsSurface = () => (
-    <div className="flex flex-col h-full bg-[#0F0F19] px-5 py-5 overflow-y-auto">
-      <div className="flex items-center gap-2 mb-6">
-        <button
-          type="button"
-          onClick={() => setScreen('main')}
-          className="flex h-11 w-11 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-[#2A2A3D] transition-colors"
-          aria-label="Hiverina"
-        >
-          <ArrowLeft size={20} />
-        </button>
-        <h2 className="font-display text-2xl font-bold text-[#E8E6F0]">Fikirana</h2>
-      </div>
-
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-4 rounded-[20px] bg-[#1C1C2B] p-4">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-[#E8E6F0]">Wi-Fi ihany ny fanavaozana</p>
-            <p className="text-xs text-[#A0A0B8] mt-0.5">
-              Aza misintona hira vaovao raha mampiasa data finday
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={wifiOnlySync}
-            onClick={() => setWifiOnlySync((v) => !v)}
-            className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
-              wifiOnlySync ? 'bg-[#B794F6]' : 'bg-[#3F3F55]'
-            }`}
-          >
-            <span
-              className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${
-                wifiOnlySync ? 'left-6' : 'left-1'
-              }`}
-            />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between gap-4 rounded-[20px] bg-[#1C1C2B] p-4">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-[#E8E6F0]">Andramo tsy misy internet</p>
-            <p className="text-xs text-[#A0A0B8] mt-0.5">
-              Preview offline fallback behavior during manual sync
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={simulateOffline}
-            onClick={() => setSimulateOffline((v) => !v)}
-            className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
-              simulateOffline ? 'bg-[#F472B6]' : 'bg-[#3F3F55]'
-            }`}
-          >
-            <span
-              className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${
-                simulateOffline ? 'left-6' : 'left-1'
-              }`}
-            />
-          </button>
-        </div>
-
-        <div className="rounded-[20px] bg-[#1C1C2B] p-4">
-          <p className="text-sm font-semibold text-[#E8E6F0]">Hamafa ny tahiry tsy ilaina</p>
-          <p className="text-xs text-[#A0A0B8] mt-1 tabular-nums">
-            Tahiry vonjimaika: {cacheKb.toFixed(1)} KB
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setCacheKb(0);
-              showToast('Voafafa ny tahiry vonjimaika', 'info');
-            }}
-            className="mt-3 rounded-xl bg-[#2A2A3D] px-4 py-2 text-xs font-medium text-[#E8E6F0] hover:bg-[#3F3F55] transition-colors min-h-[40px]"
-          >
-            Hamafa ny tahiry
-          </button>
-        </div>
-
-        <div className="flex items-center gap-4 rounded-[20px] bg-[#1C1C2B] p-4">
-          <img
-            src={EMBLEM_PUBLIC_PATH}
-            alt="TK.TEV emblem"
-            referrerPolicy="no-referrer"
-            className="h-14 w-14 rounded-full object-cover shrink-0"
-          />
-          <div className="min-w-0">
-            <p className="font-display text-base font-bold text-[#E8E6F0]">TononKira TEV</p>
-            <p className="text-xs text-[#A0A0B8]">Tonokira Tanora Elatry ny Voromahery</p>
-            <p className="text-[11px] font-mono text-[#B794F6] mt-1">
-              TK.TEV · Catalog v{contentVersion} · {formatBytes(songs.reduce((acc, s) => acc + s.sizeBytes, 0))}
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-
-  // Hidden Admin Login Screen (reachable ONLY via 5 taps on TK.TEV emblem within 3s)
   const renderAdminLoginSurface = () => (
-    <div className="flex flex-col h-full bg-[#0F0F19] px-6 py-5">
+    <div
+      className="flex flex-col h-full px-6 py-5"
+      style={{ backgroundColor: palette.background }}
+    >
       <button
         type="button"
         onClick={() => setScreen('main')}
-        className="flex h-11 w-11 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-[#2A2A3D] transition-colors self-start"
+        className="flex h-11 w-11 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-white/10 self-start"
         aria-label="Hiverina"
       >
         <ArrowLeft size={20} />
@@ -790,26 +1028,30 @@ export function TonokiraApp() {
         onSubmit={handleAdminLogin}
         className="flex-1 flex flex-col items-center justify-center max-w-xs mx-auto w-full text-center"
       >
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#4C1D95]/50 text-[#B794F6] mb-4">
-          <Lock size={24} aria-hidden="true" />
+        <div
+          className="flex h-14 w-14 items-center justify-center rounded-2xl mb-4"
+          style={{
+            backgroundColor: `${palette.primaryContainer}80`,
+            color: palette.primary,
+          }}
+        >
+          <Lock size={24} />
         </div>
-        <h2 className="font-display text-2xl font-bold text-[#E8E6F0]">Admin Access</h2>
-        <p className="text-xs text-[#A0A0B8] mt-1.5 mb-6">
-          Verified locally against SHA-256 hash
-        </p>
-
+        <h2 className="font-display text-2xl font-bold text-[#E8E6F0]">Fidiran&apos;ny Admin</h2>
+        <p className="text-xs text-[#A0A0B8] mt-1.5 mb-6">Voatokana ho an&apos;ny mpitantana</p>
         <input
           type="password"
           value={adminPassword}
           onChange={(e) => setAdminPassword(e.target.value)}
           placeholder="Tenimiafina"
           autoFocus
-          className="w-full rounded-2xl bg-[#1C1C2B] border border-[#3F3F55] px-4 py-3 text-sm text-[#E8E6F0] placeholder-[#A0A0B8] focus:outline-none focus:border-[#B794F6]"
+          className="w-full rounded-2xl border border-[#3F3F55] px-4 py-3 text-sm text-[#E8E6F0] placeholder-[#A0A0B8] focus:outline-none"
+          style={{ backgroundColor: palette.surface }}
         />
-
         <button
           type="submit"
-          className="mt-4 w-full rounded-2xl bg-[#B794F6] py-3 text-sm font-semibold text-[#1E1B4B] hover:bg-[#c8aaf8] transition-colors min-h-[44px]"
+          className="mt-4 w-full rounded-2xl py-3 text-sm font-semibold text-[#141226] min-h-[44px]"
+          style={{ backgroundColor: palette.primary }}
         >
           Hiditra
         </button>
@@ -817,282 +1059,823 @@ export function TonokiraApp() {
     </div>
   );
 
-  // Hidden Admin Panel Screen
-  const renderAdminPanelSurface = () => (
-    <div className="flex flex-col h-full bg-[#0F0F19] px-5 py-5 overflow-y-auto">
-      <div className="flex items-center gap-2 mb-5">
-        <button
-          type="button"
-          onClick={() => setScreen('main')}
-          className="flex h-11 w-11 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-[#2A2A3D] transition-colors"
-          aria-label="Hiverina"
+  const renderAdminPanelSurface = () => {
+    const filteredAdminSongs = songs.filter((s) => {
+      const q = adminSongSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.artist.toLowerCase().includes(q)
+      );
+    });
+
+    const folderCounts = new Map<string, number>();
+    songs.forEach((s) => {
+      if (s.folderId) {
+        folderCounts.set(s.folderId, (folderCounts.get(s.folderId) ?? 0) + 1);
+      }
+    });
+
+    const folderNameById = new Map(folders.map((f) => [f.id, f.name]));
+
+    const adminTabs: {
+      id: 'upload' | 'folders' | 'songs' | 'security';
+      label: string;
+      icon: typeof Upload;
+      badge?: number;
+    }[] = [
+      { id: 'upload', label: 'Hampiditra', icon: Upload },
+      { id: 'folders', label: 'Dosie', icon: Folder, badge: folders.length },
+      { id: 'songs', label: 'Hira', icon: Music, badge: songs.length },
+      { id: 'security', label: 'Fiarovana', icon: ShieldCheck },
+    ];
+
+    return (
+      <div
+        className="flex flex-col h-full overflow-hidden"
+        style={{ backgroundColor: palette.background }}
+      >
+        {/* Top bar */}
+        <div
+          className="shrink-0 px-4 pt-4 pb-3 border-b"
+          style={{
+            borderColor: `${palette.outline}40`,
+            backgroundColor: palette.background,
+          }}
         >
-          <ArrowLeft size={20} />
-        </button>
-        <div>
-          <h2 className="font-display text-xl font-bold text-[#E8E6F0]">Admin Panel</h2>
-          <p className="text-[11px] font-mono text-[#B794F6]">
-            GitHub Contents API · manifest v{contentVersion}
-          </p>
-        </div>
-      </div>
+          <div className="flex items-center gap-2.5 mb-3.5">
+            <button
+              type="button"
+              onClick={() => setScreen('main')}
+              className="flex h-10 w-10 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-white/10 transition-colors"
+              aria-label="Hiverina"
+            >
+              <ArrowLeft size={20} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-display text-xl font-bold text-[#E8E6F0] truncate">
+                Fitantanana Admin
+              </h2>
+              <p className="text-[11px] font-mono truncate" style={{ color: palette.primary }}>
+                hariniainatafita/tonokira-content
+              </p>
+            </div>
+            <span
+              className="shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-mono font-semibold"
+              style={{
+                backgroundColor: `${palette.primaryContainer}B3`,
+                color: palette.onPrimaryContainer,
+              }}
+            >
+              v{contentVersion}
+            </span>
+          </div>
 
-      <form onSubmit={handleAdminPublish} className="space-y-3.5 pb-6">
-        <div>
-          <label className="block text-xs text-[#A0A0B8] mb-1.5">
-            GitHub Personal Access Token (requis sur Android, optionnel en aperçu)
-          </label>
-          <input
-            type="password"
-            value={adminPat}
-            onChange={(e) => setAdminPat(e.target.value)}
-            placeholder="github_pat_..."
-            className="w-full rounded-xl bg-[#1C1C2B] border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none focus:border-[#B794F6]"
-          />
-        </div>
+          {/* Stats strip */}
+          <div className="grid grid-cols-3 gap-2 mb-3.5">
+            <div
+              className="rounded-2xl px-3 py-2 text-center"
+              style={{ backgroundColor: palette.surface }}
+            >
+              <p className="text-base font-bold text-[#E8E6F0] tabular-nums leading-tight">
+                {songs.length}
+              </p>
+              <p className="text-[10.5px] text-[#A0A0B8] mt-0.5">Hira</p>
+            </div>
+            <div
+              className="rounded-2xl px-3 py-2 text-center"
+              style={{ backgroundColor: palette.surface }}
+            >
+              <p className="text-base font-bold text-[#E8E6F0] tabular-nums leading-tight">
+                {folders.length}
+              </p>
+              <p className="text-[10.5px] text-[#A0A0B8] mt-0.5">Dosie</p>
+            </div>
+            <div
+              className="rounded-2xl px-3 py-2 text-center"
+              style={{ backgroundColor: palette.surface }}
+            >
+              <p
+                className="text-base font-bold tabular-nums leading-tight"
+                style={{ color: adminPat.trim() ? '#34D399' : '#F472B6' }}
+              >
+                {adminPat.trim() ? 'Vonona' : 'Tsy misy'}
+              </p>
+              <p className="text-[10.5px] text-[#A0A0B8] mt-0.5">Token</p>
+            </div>
+          </div>
 
-        <div>
-          <label className="block text-xs text-[#A0A0B8] mb-1.5">Song title</label>
-          <input
-            type="text"
-            value={adminTitle}
-            onChange={(e) => setAdminTitle(e.target.value)}
-            placeholder="Anaran'ny hira"
-            className="w-full rounded-xl bg-[#1C1C2B] border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none focus:border-[#B794F6]"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs text-[#A0A0B8] mb-1.5">Artist</label>
-          <input
-            type="text"
-            value={adminArtist}
-            onChange={(e) => setAdminArtist(e.target.value)}
-            placeholder="Tanora TEV"
-            className="w-full rounded-xl bg-[#1C1C2B] border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none focus:border-[#B794F6]"
-          />
-        </div>
-
-        <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-[#3F3F55] bg-[#1C1C2B] px-3.5 py-3 text-xs text-[#E8E6F0] cursor-pointer hover:border-[#B794F6] transition-colors">
-          <span className="truncate">
-            {adminLyricsFile ? adminLyricsFile.name : 'Select lyrics (.txt)'}
-          </span>
-          <Upload size={15} className="text-[#B794F6] shrink-0" />
-          <input
-            type="file"
-            accept=".txt,text/plain"
-            className="sr-only"
-            onChange={(e) => setAdminLyricsFile(e.target.files?.[0] ?? null)}
-          />
-        </label>
-
-        <label className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-[#3F3F55] bg-[#1C1C2B] px-3.5 py-3 text-xs text-[#E8E6F0] cursor-pointer hover:border-[#B794F6] transition-colors">
-          <span className="truncate">
-            {adminInstFile ? adminInstFile.name : 'Select instrumental (.mp3)'}
-          </span>
-          <Upload size={15} className="text-[#B794F6] shrink-0" />
-          <input
-            type="file"
-            accept=".mp3,audio/mpeg,audio/*"
-            className="sr-only"
-            onChange={(e) => setAdminInstFile(e.target.files?.[0] ?? null)}
-          />
-        </label>
-
-        <button
-          type="submit"
-          disabled={adminPublishing}
-          className="w-full rounded-2xl bg-[#B794F6] py-3 text-sm font-semibold text-[#1E1B4B] hover:bg-[#c8aaf8] disabled:opacity-60 transition-colors min-h-[44px]"
-        >
-          {adminPublishing ? 'Publishing...' : 'Publish'}
-        </button>
-
-        {adminStepMessage && (
-          <p
-            className={`text-xs leading-relaxed ${
-              adminStepSuccess ? 'text-[#34D399]' : 'text-[#A0A0B8]'
-            }`}
-          >
-            {adminStepMessage}
-          </p>
-        )}
-      </form>
-
-      {/* Delete Songs Management Section */}
-      <div className="mt-2 pt-5 border-t border-[#3F3F55]/50 pb-6">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-display text-base font-bold text-[#E8E6F0]">
-            Supprimer des chansons
-          </h3>
-          <span className="text-xs text-[#A0A0B8] tabular-nums">
-            {songs.length} hira
-          </span>
-        </div>
-
-        {songs.length === 0 ? (
-          <p className="text-xs text-[#A0A0B8] py-4">
-            Aucune chanson dans le catalogue.
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {songs.map((song) => {
-              const isConfirming = confirmDeleteId === song.id;
+          {/* Section navigation tabs */}
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+            {adminTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = adminTab === tab.id;
               return (
-                <li
-                  key={song.id}
-                  className="flex items-center gap-3 rounded-2xl bg-[#1C1C2B] p-2.5"
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAdminTab(tab.id)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all"
+                  style={{
+                    backgroundColor: active ? palette.primary : palette.surface,
+                    color: active ? '#141226' : '#A0A0B8',
+                  }}
                 >
-                  <GradientArt id={song.id} size={42} cornerRadius={11} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#E8E6F0] truncate">
-                      {song.title}
-                    </p>
-                    <p className="text-xs text-[#A0A0B8] truncate">
-                      {song.artist} · {formatTime(song.durationSec)}
-                    </p>
-                  </div>
-
-                  {isConfirming ? (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleAdminDeleteSong(song)}
-                        className="rounded-xl bg-[#831843] px-3 py-1.5 text-xs font-semibold text-[#FBCFE8] hover:bg-[#9D174D] transition-colors min-h-[34px]"
-                      >
-                        Fafao
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-xl bg-[#2A2A3D] px-2.5 py-1.5 text-xs font-medium text-[#E8E6F0] hover:bg-[#3F3F55] transition-colors min-h-[34px]"
-                      >
-                        Non
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(song.id)}
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#A0A0B8] hover:text-[#F472B6] hover:bg-[#831843]/30 transition-colors"
-                      aria-label={`Supprimer ${song.title}`}
+                  <Icon size={14} />
+                  <span>{tab.label}</span>
+                  {typeof tab.badge === 'number' && (
+                    <span
+                      className="rounded-md px-1.5 py-0.5 text-[10px] leading-none tabular-nums"
+                      style={{
+                        backgroundColor: active ? 'rgba(20,18,38,0.18)' : `${palette.outline}55`,
+                        color: active ? '#141226' : '#E8E6F0',
+                      }}
                     >
-                      <Trash2 size={17} />
-                    </button>
+                      {tab.badge}
+                    </span>
                   )}
-                </li>
+                </button>
               );
             })}
-          </ul>
-        )}
+          </div>
+        </div>
+
+        {/* Scrollable active section content */}
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+          {adminTab === 'upload' && (
+            <form onSubmit={handleAdminPublish} className="space-y-4 pb-4">
+              {!adminPat.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setAdminTab('security')}
+                  className="flex w-full items-center gap-3 rounded-[18px] px-4 py-3 text-left border"
+                  style={{
+                    backgroundColor: `${palette.surface}`,
+                    borderColor: '#F472B666',
+                  }}
+                >
+                  <AlertCircle size={18} className="shrink-0 text-[#F472B6]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[#E8E6F0]">
+                      GitHub PAT tsy mbola voapetraka
+                    </p>
+                    <p className="text-[11px] text-[#A0A0B8]">
+                      Tsindrio eto raha hametraka token (tsy voatery amin&apos;ny aperçu).
+                    </p>
+                  </div>
+                </button>
+              )}
+
+              {/* Section 1: Song info */}
+              <div>
+                <p
+                  className="px-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: palette.primary }}
+                >
+                  Momba ny hira
+                </p>
+                <div
+                  className="rounded-[20px] p-4 space-y-3"
+                  style={{ backgroundColor: palette.surface }}
+                >
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#A0A0B8] mb-1.5">
+                      Lohatenin&apos;ny hira
+                    </label>
+                    <input
+                      type="text"
+                      value={adminTitle}
+                      onChange={(e) => setAdminTitle(e.target.value)}
+                      placeholder="Ohatra: Ianao no tena tiako"
+                      className="w-full rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#A0A0B8] mb-1.5">
+                      Mpihira
+                    </label>
+                    <input
+                      type="text"
+                      value={adminArtist}
+                      onChange={(e) => setAdminArtist(e.target.value)}
+                      placeholder="Ohatra: Elatry ny Voromahery"
+                      className="w-full rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-[11px] font-medium text-[#A0A0B8]">
+                        Dosie / Genre (tsy voatery)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab('folders')}
+                        className="text-[11px] font-semibold"
+                        style={{ color: palette.primary }}
+                      >
+                        + Hitantana dosie
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAdminFolderId('')}
+                        className="rounded-xl px-3 py-1.5 text-xs font-medium transition-colors"
+                        style={{
+                          backgroundColor: !adminFolderId
+                            ? palette.primaryContainer
+                            : palette.background,
+                          color: !adminFolderId ? palette.onPrimaryContainer : '#A0A0B8',
+                        }}
+                      >
+                        Tsy misy
+                      </button>
+                      {folders.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setAdminFolderId(f.id)}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors"
+                          style={{
+                            backgroundColor:
+                              adminFolderId === f.id
+                                ? palette.primaryContainer
+                                : palette.background,
+                            color:
+                              adminFolderId === f.id ? palette.onPrimaryContainer : '#A0A0B8',
+                          }}
+                        >
+                          <Folder size={12} />
+                          {f.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 2: Files */}
+              <div>
+                <p
+                  className="px-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: palette.primary }}
+                >
+                  Rakikira (.txt sy .mp3)
+                </p>
+                <div
+                  className="rounded-[20px] p-4 space-y-3"
+                  style={{ backgroundColor: palette.surface }}
+                >
+                  <label
+                    className="flex items-center gap-3 rounded-2xl border border-dashed px-3.5 py-3.5 cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: palette.background,
+                      borderColor: adminLyricsFile ? `${palette.primary}99` : '#3F3F55',
+                    }}
+                  >
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: adminLyricsFile
+                          ? `${palette.primaryContainer}B3`
+                          : palette.surface,
+                        color: adminLyricsFile ? palette.primary : '#A0A0B8',
+                      }}
+                    >
+                      <FileText size={18} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-[#E8E6F0]">
+                        Tononkira (.txt)
+                      </p>
+                      <p
+                        className="text-[11px] truncate mt-0.5"
+                        style={{ color: adminLyricsFile ? palette.primary : '#A0A0B8' }}
+                      >
+                        {adminLyricsFile ? adminLyricsFile.name : 'Tsindrio eto hifidy fichier .txt'}
+                      </p>
+                    </div>
+                    <Upload size={16} style={{ color: palette.primary }} />
+                    <input
+                      type="file"
+                      accept=".txt,text/plain"
+                      className="sr-only"
+                      onChange={(e) => setAdminLyricsFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+
+                  <label
+                    className="flex items-center gap-3 rounded-2xl border border-dashed px-3.5 py-3.5 cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: palette.background,
+                      borderColor: adminInstFile ? `${palette.primary}99` : '#3F3F55',
+                    }}
+                  >
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: adminInstFile
+                          ? `${palette.primaryContainer}B3`
+                          : palette.surface,
+                        color: adminInstFile ? palette.primary : '#A0A0B8',
+                      }}
+                    >
+                      <Music size={18} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-[#E8E6F0]">
+                        Instrumentale (.mp3)
+                      </p>
+                      <p
+                        className="text-[11px] truncate mt-0.5"
+                        style={{ color: adminInstFile ? palette.primary : '#A0A0B8' }}
+                      >
+                        {adminInstFile ? adminInstFile.name : 'Tsindrio eto hifidy fichier .mp3'}
+                      </p>
+                    </div>
+                    <Upload size={16} style={{ color: palette.primary }} />
+                    <input
+                      type="file"
+                      accept=".mp3,audio/mpeg,audio/*"
+                      className="sr-only"
+                      onChange={(e) => setAdminInstFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Publish action */}
+              <button
+                type="submit"
+                disabled={adminPublishing}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-semibold text-[#141226] min-h-[48px] disabled:opacity-60 transition-opacity"
+                style={{ backgroundColor: palette.primary }}
+              >
+                <Upload size={17} />
+                {adminPublishing ? 'Mandefa...' : "Alefa any amin'ny GitHub"}
+              </button>
+
+              {adminStepMessage && (
+                <div
+                  className="flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs"
+                  style={{
+                    backgroundColor: adminStepSuccess ? '#064E3B40' : '#83184340',
+                    color: adminStepSuccess ? '#6EE7B7' : '#FBCFE8',
+                  }}
+                >
+                  {adminStepSuccess ? (
+                    <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                  )}
+                  <span className="leading-relaxed break-words">{adminStepMessage}</span>
+                </div>
+              )}
+            </form>
+          )}
+
+          {adminTab === 'folders' && (
+            <div className="space-y-4 pb-4">
+              <div>
+                <p
+                  className="px-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: palette.primary }}
+                >
+                  Hamorona dosie vaovao
+                </p>
+                <form
+                  onSubmit={handleAdminCreateFolder}
+                  className="rounded-[20px] p-4 space-y-3"
+                  style={{ backgroundColor: palette.surface }}
+                >
+                  <p className="text-[11.5px] text-[#A0A0B8] leading-relaxed">
+                    Ny Admin ihany no afaka mamorona sy mamafa dosie (genre) handaminana ny instrumentale sy ny hira.
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newFolderName}
+                      onChange={(e) => setNewFolderName(e.target.value)}
+                      placeholder="Ohatra: Fiderana, Finoana..."
+                      className="flex-1 rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-[#141226]"
+                      style={{ backgroundColor: palette.primary }}
+                    >
+                      <Plus size={15} />
+                      Forony
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div>
+                <p
+                  className="px-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: palette.primary }}
+                >
+                  Lisitry ny dosie ({folders.length})
+                </p>
+                {folders.length === 0 ? (
+                  <div
+                    className="rounded-[20px] p-6 text-center"
+                    style={{ backgroundColor: palette.surface }}
+                  >
+                    <Folder size={28} className="mx-auto mb-2 text-[#A0A0B8]/60" />
+                    <p className="text-sm font-semibold text-[#E8E6F0]">Tsy mbola misy dosie</p>
+                    <p className="text-xs text-[#A0A0B8] mt-1">
+                      Mamorona dosie iray etsy ambony raha hanomboka.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {folders.map((folder) => {
+                      const count = folderCounts.get(folder.id) ?? 0;
+                      const isConfirming = confirmDeleteFolderId === folder.id;
+                      return (
+                        <div
+                          key={folder.id}
+                          className="flex items-center gap-3 rounded-[18px] px-4 py-3"
+                          style={{ backgroundColor: palette.surface }}
+                        >
+                          <div
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                            style={{
+                              backgroundColor: `${palette.primaryContainer}B3`,
+                              color: palette.primary,
+                            }}
+                          >
+                            <Folder size={18} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-[#E8E6F0] truncate">
+                              {folder.name}
+                            </p>
+                            <p className="text-[11px] text-[#A0A0B8]">{count} hira</p>
+                          </div>
+                          {isConfirming ? (
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleAdminDeleteFolder(folder);
+                                  setConfirmDeleteFolderId(null);
+                                }}
+                                className="rounded-lg bg-[#831843] px-2.5 py-1.5 text-xs font-semibold text-[#FBCFE8]"
+                              >
+                                Fafao
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteFolderId(null)}
+                                className="rounded-lg bg-[#2A2A3D] px-2.5 py-1.5 text-xs text-[#E8E6F0]"
+                              >
+                                Tsia
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteFolderId(folder.id)}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl text-[#A0A0B8] hover:bg-white/5 hover:text-[#F472B6]"
+                              aria-label={`Fafao ${folder.name}`}
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {adminTab === 'songs' && (
+            <div className="space-y-3 pb-4">
+              <div className="relative">
+                <Search
+                  size={15}
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#A0A0B8]"
+                />
+                <input
+                  type="text"
+                  value={adminSongSearch}
+                  onChange={(e) => setAdminSongSearch(e.target.value)}
+                  placeholder="Mitady hira na mpihira..."
+                  className="w-full rounded-2xl border border-[#3F3F55] pl-10 pr-9 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none"
+                  style={{ backgroundColor: palette.surface }}
+                />
+                {adminSongSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminSongSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#A0A0B8] hover:text-[#E8E6F0]"
+                    aria-label="Fafao ny fikarohana"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
+              <p
+                className="px-1 pt-1 text-[11px] font-bold uppercase tracking-[0.08em]"
+                style={{ color: palette.primary }}
+              >
+                Fitantanana hira ({filteredAdminSongs.length})
+              </p>
+
+              {filteredAdminSongs.length === 0 ? (
+                <div
+                  className="rounded-[20px] p-6 text-center"
+                  style={{ backgroundColor: palette.surface }}
+                >
+                  <Music size={28} className="mx-auto mb-2 text-[#A0A0B8]/60" />
+                  <p className="text-sm font-semibold text-[#E8E6F0]">Tsy nahitana hira</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredAdminSongs.map((song) => {
+                    const isConfirming = confirmDeleteId === song.id;
+                    const folderName = song.folderId ? folderNameById.get(song.folderId) : undefined;
+                    return (
+                      <div
+                        key={song.id}
+                        className="flex items-center gap-3 rounded-[18px] p-3"
+                        style={{ backgroundColor: palette.surface }}
+                      >
+                        <GradientArt id={song.id} size={42} cornerRadius={12} />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-[#E8E6F0] truncate">
+                            {song.title}
+                          </p>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <p className="text-xs text-[#A0A0B8] truncate">{song.artist}</p>
+                            {folderName && (
+                              <span
+                                className="shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px]"
+                                style={{
+                                  backgroundColor: `${palette.primaryContainer}80`,
+                                  color: palette.onPrimaryContainer,
+                                }}
+                              >
+                                <Folder size={9} />
+                                {folderName}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {isConfirming ? (
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDeleteSong(song)}
+                              className="rounded-lg bg-[#831843] px-2.5 py-1.5 text-xs font-semibold text-[#FBCFE8]"
+                            >
+                              Fafao
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-lg bg-[#2A2A3D] px-2.5 py-1.5 text-xs text-[#E8E6F0]"
+                            >
+                              Tsia
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(song.id)}
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#A0A0B8] hover:bg-white/5 hover:text-[#F472B6]"
+                            aria-label={`Fafao ${song.title}`}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {adminTab === 'security' && (
+            <div className="space-y-4 pb-4">
+              {/* GitHub PAT Card */}
+              <div>
+                <p
+                  className="px-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: palette.primary }}
+                >
+                  GitHub & Token
+                </p>
+                <div
+                  className="rounded-[20px] p-4 space-y-3"
+                  style={{ backgroundColor: palette.surface }}
+                >
+                  <div
+                    className="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs"
+                    style={{ backgroundColor: palette.background }}
+                  >
+                    <span className="text-[#A0A0B8]">Dépôt</span>
+                    <span className="font-mono text-[#E8E6F0] truncate ml-3">
+                      hariniainatafita/tonokira-content
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#A0A0B8] mb-1.5">
+                      GitHub PAT (Contents: Read & Write)
+                    </label>
+                    <input
+                      type="password"
+                      value={adminPat}
+                      onChange={(e) => setAdminPat(e.target.value)}
+                      placeholder="github_pat_..."
+                      className="w-full rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#A0A0B8] leading-relaxed">
+                    Eo amin&apos;ny finday dia voatahiry ao amin&apos;ny EncryptedSharedPreferences ity token ity.
+                  </p>
+                </div>
+              </div>
+
+              {/* Password Card */}
+              <div>
+                <p
+                  className="px-1 pb-2 text-[11px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: palette.primary }}
+                >
+                  Hanova tenimiafina admin
+                </p>
+                <form
+                  onSubmit={handleChangeAdminPassword}
+                  className="rounded-[20px] p-4 space-y-3"
+                  style={{ backgroundColor: palette.surface }}
+                >
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#A0A0B8] mb-1.5">
+                      Tenimiafina ankehitriny
+                    </label>
+                    <input
+                      type="password"
+                      value={currentAdminPassInput}
+                      onChange={(e) => setCurrentAdminPassInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#A0A0B8] mb-1.5">
+                      Tenimiafina vaovao (6+ litera)
+                    </label>
+                    <input
+                      type="password"
+                      value={newAdminPassInput}
+                      onChange={(e) => setNewAdminPassInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#A0A0B8] mb-1.5">
+                      Hamafiso ny tenimiafina vaovao
+                    </label>
+                    <input
+                      type="password"
+                      value={confirmAdminPassInput}
+                      onChange={(e) => setConfirmAdminPassInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/60 focus:outline-none"
+                      style={{ backgroundColor: palette.background }}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="w-full rounded-2xl border border-[#3F3F55] py-3 text-sm font-semibold text-[#E8E6F0] hover:bg-white/5 transition-colors"
+                    style={{ backgroundColor: palette.surfaceVariant }}
+                  >
+                    Tehirizo ny tenimiafina
+                  </button>
+                  {passwordStatus && (
+                    <p
+                      className={`text-xs ${
+                        passwordStatus.ok ? 'text-[#34D399]' : 'text-[#F472B6]'
+                      }`}
+                    >
+                      {passwordStatus.text}
+                    </p>
+                  )}
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
+    );
+  };
 
-      {/* Change Admin Password Section */}
-      <form
-        onSubmit={handleChangeAdminPassword}
-        className="mt-2 pt-5 border-t border-[#3F3F55]/50 pb-6 space-y-3"
-      >
-        <h3 className="font-display text-base font-bold text-[#E8E6F0]">
-          Modifier le mot de passe admin
-        </h3>
-        <input
-          type="password"
-          value={currentAdminPassInput}
-          onChange={(e) => setCurrentAdminPassInput(e.target.value)}
-          placeholder="Mot de passe actuel"
-          className="w-full rounded-xl bg-[#1C1C2B] border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none focus:border-[#B794F6]"
-        />
-        <input
-          type="password"
-          value={newAdminPassInput}
-          onChange={(e) => setNewAdminPassInput(e.target.value)}
-          placeholder="Nouveau mot de passe (min 6 caractères)"
-          className="w-full rounded-xl bg-[#1C1C2B] border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none focus:border-[#B794F6]"
-        />
-        <input
-          type="password"
-          value={confirmAdminPassInput}
-          onChange={(e) => setConfirmAdminPassInput(e.target.value)}
-          placeholder="Confirmer le nouveau mot de passe"
-          className="w-full rounded-xl bg-[#1C1C2B] border border-[#3F3F55] px-3.5 py-2.5 text-sm text-[#E8E6F0] placeholder-[#A0A0B8]/70 focus:outline-none focus:border-[#B794F6]"
-        />
-        <button
-          type="submit"
-          className="w-full rounded-2xl bg-[#2A2A3D] border border-[#3F3F55] py-2.5 text-sm font-semibold text-[#E8E6F0] hover:bg-[#3F3F55] transition-colors min-h-[42px]"
-        >
-          Enregistrer le nouveau mot de passe
-        </button>
-        {passwordStatus && (
-          <p className={`text-xs ${passwordStatus.ok ? 'text-[#34D399]' : 'text-[#F472B6]'}`}>
-            {passwordStatus.text}
-          </p>
-        )}
-      </form>
-    </div>
-  );
-
-  // Main Song List Surface
   const renderLibrarySurface = (compactPhoneMode: boolean) => (
-    <div className="relative flex flex-col h-full bg-[#0F0F19] overflow-hidden">
-      {/* Subtle vertical top gradient glow matching Material 3 spec */}
+    <div
+      className="relative flex flex-col h-full overflow-hidden"
+      style={{ backgroundColor: palette.background }}
+    >
+      {/* Top radial glow */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[260px]"
         style={{
-          background:
-            'linear-gradient(180deg, rgba(76, 29, 149, 0.35) 0%, rgba(15, 15, 25, 0) 100%)',
+          background: `linear-gradient(180deg, ${palette.primaryContainer}59 0%, transparent 100%)`,
         }}
         aria-hidden="true"
       />
 
-      {/* App Header */}
-      <div className="relative z-10 flex items-center justify-between gap-3 px-4 pt-4 pb-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={handleLogoTap}
-            className="shrink-0 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B794F6] transition-transform active:scale-95"
-            aria-label="TK.TEV TononKira TEV emblem"
-          >
-            <img
-              src={EMBLEM_PUBLIC_PATH}
-              alt="TK.TEV TononKira TEV emblem"
-              referrerPolicy="no-referrer"
-              className="h-12 w-12 rounded-full object-cover shadow-lg ring-1 ring-[#F59E0B]/30"
-            />
-          </button>
+      {/* Header with hamburger button (☰) BEFORE TONONKIRA */}
+      <div className="relative z-10 flex items-center justify-between gap-2 px-3 pt-3.5 pb-2.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {isDetailCatalog ? (
+            <button
+              type="button"
+              onClick={() =>
+                setScreen(
+                  screen === 'artist-detail' ? 'artists' : 'playlists'
+                )
+              }
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-white/10 transition-colors"
+              aria-label="Hiverina"
+            >
+              <ArrowLeft size={20} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#E8E6F0] hover:bg-white/10 transition-colors"
+              aria-label="Sokafy ny menu"
+            >
+              <Menu size={22} />
+            </button>
+          )}
+
+          {catalogHeaderTitle === null && (
+            <button
+              type="button"
+              onClick={handleLogoTap}
+              className="shrink-0 rounded-full focus:outline-none transition-transform active:scale-95"
+              aria-label="TK.TEV"
+            >
+              <img
+                src={EMBLEM_PUBLIC_PATH}
+                alt="TK.TEV"
+                referrerPolicy="no-referrer"
+                className="h-10 w-10 rounded-full object-cover shadow-lg ring-1 ring-[#F59E0B]/30"
+              />
+            </button>
+          )}
+
           <div className="min-w-0">
-            <h1 className="font-display text-[22px] leading-tight font-black tracking-tight text-[#E8E6F0] truncate">
-              TONONKIRA
+            <h1 className="font-display text-[20px] leading-tight font-black tracking-tight text-[#E8E6F0] truncate">
+              {catalogHeaderTitle ?? 'TONONKIRA'}
             </h1>
-            <p className="text-[13px] text-[#A0A0B8] truncate">
-              Hira sy instrumentale Malagasy
-            </p>
+            {catalogHeaderTitle === null && (
+              <p className="text-[12px] text-[#A0A0B8] truncate">
+                Hira sy instrumentale Malagasy
+              </p>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleManualSync}
-            disabled={isSyncing}
-            className="flex h-11 w-11 items-center justify-center rounded-full text-[#A0A0B8] hover:text-[#E8E6F0] hover:bg-[#2A2A3D]/80 transition-colors"
-            aria-label="Havaozy ny hira"
-          >
-            <RefreshCw size={18} className={isSyncing ? 'animate-spin text-[#B794F6]' : ''} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setScreen('settings')}
-            className="flex h-11 w-11 items-center justify-center rounded-full text-[#A0A0B8] hover:text-[#E8E6F0] hover:bg-[#2A2A3D]/80 transition-colors"
-            aria-label="Fikirana"
-          >
-            <Settings size={18} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleManualSync}
+          disabled={isSyncing}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#A0A0B8] hover:text-[#E8E6F0] hover:bg-white/10 transition-colors"
+          aria-label="Havaozy"
+        >
+          <RefreshCw
+            size={18}
+            className={isSyncing ? 'animate-spin' : ''}
+            style={isSyncing ? { color: palette.primary } : undefined}
+          />
+        </button>
       </div>
 
       {/* Search Bar */}
       <div className="relative z-10 px-4 shrink-0">
-        <div className="flex items-center gap-2.5 rounded-2xl bg-[#2A2A3D] px-3.5 py-2.5">
+        <div
+          className="flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5"
+          style={{ backgroundColor: palette.surfaceVariant }}
+        >
           <Search size={17} className="text-[#A0A0B8] shrink-0" aria-hidden="true" />
           <input
             type="text"
@@ -1106,7 +1889,7 @@ export function TonokiraApp() {
               type="button"
               onClick={() => setQuery('')}
               className="text-[#A0A0B8] hover:text-[#E8E6F0] p-0.5"
-              aria-label="Clear search"
+              aria-label="Fafao"
             >
               <X size={16} />
             </button>
@@ -1114,54 +1897,88 @@ export function TonokiraApp() {
         </div>
       </div>
 
-      {/* Filter Tabs */}
-      <div className="relative z-10 flex items-center gap-2 overflow-x-auto px-4 pt-3 pb-1 shrink-0">
-        {filterButtons.map((btn) => {
-          const active = filter === btn.id;
-          return (
-            <button
-              key={btn.id}
-              type="button"
-              onClick={() => setFilter(btn.id)}
-              className={`rounded-xl px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors min-h-[36px] ${
-                active
-                  ? 'bg-[#4C1D95] text-[#E9D5FF]'
-                  : 'bg-[#1C1C2B] text-[#A0A0B8] hover:text-[#E8E6F0] hover:bg-[#2A2A3D]'
-              }`}
-            >
-              {btn.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Admin genre folder chips when folders exist */}
+      {folders.length > 0 && (screen === 'main' || screen === 'instrumentals') && (
+        <div className="relative z-10 flex items-center gap-2 overflow-x-auto px-4 pt-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSelectedFolderChip('')}
+            className="rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: !selectedFolderChip ? palette.primaryContainer : palette.surface,
+              color: !selectedFolderChip ? palette.onPrimaryContainer : '#A0A0B8',
+            }}
+          >
+            Rehetra
+          </button>
+          {folders.map((folder) => {
+            const active = selectedFolderChip === folder.id;
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                onClick={() => setSelectedFolderChip(active ? '' : folder.id)}
+                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: active ? palette.primaryContainer : palette.surface,
+                  color: active ? palette.onPrimaryContainer : '#A0A0B8',
+                }}
+              >
+                <Folder size={13} />
+                {folder.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Quiet Song Counter */}
+      {/* Counter */}
       <div className="relative z-10 px-5 py-2 text-[11px] font-medium tracking-wide text-[#A0A0B8] tabular-nums shrink-0">
-        {filteredSongs.length} hira · Tonokira Tanora Elatry ny Voromahery
+        {filteredSongs.length} hira
       </div>
 
-      {/* Song Cards List — clean songs + instrumental only; tapping a song opens Tononkira + Play */}
+      {/* Song Cards */}
       <div
         className={`relative z-10 flex-1 overflow-y-auto px-4 ${
           hasLoadedTrack ? 'pb-24' : 'pb-6'
         }`}
       >
         {filteredSongs.length === 0 ? (
-          <div className="py-16 text-center text-sm text-[#A0A0B8]">
-            Tsy nahitana hira mifanaraka.
+          <div className="flex flex-col items-center justify-center py-16 text-center px-4">
+            {screen === 'favorites' && !query && (
+              <div
+                className="mb-3.5 flex h-16 w-16 items-center justify-center rounded-full text-white"
+                style={{
+                  background: `linear-gradient(135deg, ${palette.primary}, ${palette.secondary})`,
+                }}
+              >
+                <Heart size={28} />
+              </div>
+            )}
+            <p className="text-sm text-[#A0A0B8]">
+              {query
+                ? 'Tsy nahitana hira mifanaraka.'
+                : screen === 'favorites'
+                ? 'Tsy mbola nanisy tianao ianao.'
+                : screen === 'new'
+                ? "Tsy misy hira vaovao amin'izao."
+                : screen === 'instrumentals'
+                ? "Tsy misy instrumentale amin'izao."
+                : screen === 'playlist-detail'
+                ? "Tsy mbola misy hira ao anatin'ity playlist ity."
+                : screen === 'folder-detail'
+                ? "Tsy mbola misy hira ao anatin'ity dosie ity."
+                : 'Tsy mbola misy hira.'}
+            </p>
           </div>
         ) : (
-          <div
-            className={
-              compactPhoneMode
-                ? 'space-y-2.5'
-                : 'grid grid-cols-1 md:grid-cols-2 gap-3'
-            }
-          >
+          <div className={compactPhoneMode ? 'space-y-2.5' : 'grid grid-cols-1 md:grid-cols-2 gap-3'}>
             {filteredSongs.map((song) => {
               const g = getGradientForSong(song.id);
               const isCurrent = song.id === currentSong.id && hasLoadedTrack;
               const isSongPlaying = isCurrent && isPlaying;
+              const isNewBadge =
+                screen === 'new' || Boolean(song.isNew) || Date.now() - song.dateAdded < 7 * 86400000;
               return (
                 <div
                   key={song.id}
@@ -1174,11 +1991,10 @@ export function TonokiraApp() {
                       playSong(song, true);
                     }
                   }}
-                  className={`group flex items-center gap-3 rounded-[20px] p-3 cursor-pointer transition-all duration-200 ${
-                    isCurrent
-                      ? 'bg-[#4C1D95]/35 shadow-lg shadow-black/30'
-                      : 'bg-[#1C1C2B] hover:bg-[#242437]'
-                  }`}
+                  className="group flex items-center gap-3 rounded-[20px] p-3 cursor-pointer transition-all duration-200 hover:brightness-105"
+                  style={{
+                    backgroundColor: isCurrent ? `${palette.primaryContainer}59` : palette.surface,
+                  }}
                 >
                   <GradientArt
                     id={song.id}
@@ -1188,16 +2004,42 @@ export function TonokiraApp() {
                   />
 
                   <div className="min-w-0 flex-1">
-                    <h3 className="font-display text-[15.5px] font-bold text-[#E8E6F0] truncate">
-                      {song.title}
-                    </h3>
-                    <p className="text-[13px] text-[#A0A0B8] truncate mt-0.5">
-                      {song.artist}
-                    </p>
-                    <p className="text-[11px] font-medium text-[#B794F6] mt-1.5 truncate tabular-nums">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h3 className="font-display text-[15.5px] font-bold text-[#E8E6F0] truncate">
+                        {song.title}
+                      </h3>
+                      {isNewBadge && (
+                        <span
+                          className="shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-bold uppercase"
+                          style={{
+                            backgroundColor: palette.secondaryContainer,
+                            color: '#FBCFE8',
+                          }}
+                        >
+                          VAOVAO
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[13px] text-[#A0A0B8] truncate mt-0.5">{song.artist}</p>
+                    <p
+                      className="text-[11px] font-medium mt-1.5 truncate tabular-nums"
+                      style={{ color: palette.primary }}
+                    >
                       Instrumentale · {formatTime(song.durationSec)}
                     </p>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPlaylistSheetSongId(song.id);
+                    }}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#A0A0B8] hover:text-[#E8E6F0] hover:bg-white/10"
+                    aria-label="Ampidiro ao anaty playlist"
+                  >
+                    <ListMusic size={15} />
+                  </button>
 
                   <button
                     type="button"
@@ -1208,7 +2050,7 @@ export function TonokiraApp() {
                     className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-95"
                     aria-label={isSongPlaying ? `Ajanony ${song.title}` : `Alefaso ${song.title}`}
                   >
-                    {isSongPlaying && (
+                    {isSongPlaying && settings.animateButtons && (
                       <span
                         className="absolute -inset-1 rounded-full blur-md animate-tk-glow pointer-events-none"
                         style={{ background: g.accent }}
@@ -1217,9 +2059,7 @@ export function TonokiraApp() {
                     )}
                     <span
                       className="relative flex h-12 w-12 items-center justify-center rounded-full"
-                      style={{
-                        background: `linear-gradient(135deg, ${g.from}, ${g.to})`,
-                      }}
+                      style={{ background: `linear-gradient(135deg, ${g.from}, ${g.to})` }}
                     >
                       {isSongPlaying ? (
                         <Pause size={21} />
@@ -1235,7 +2075,7 @@ export function TonokiraApp() {
         )}
       </div>
 
-      {/* Floating MiniPlayer (shown once a track is loaded) */}
+      {/* Floating MiniPlayer */}
       {hasLoadedTrack && (
         <div className="absolute inset-x-3 bottom-3 z-20">
           <div
@@ -1248,7 +2088,8 @@ export function TonokiraApp() {
                 setScreen('player');
               }
             }}
-            className="overflow-hidden rounded-[20px] bg-[#2A2A3D]/95 backdrop-blur-md shadow-2xl shadow-black/60 cursor-pointer"
+            className="overflow-hidden rounded-[20px] backdrop-blur-md shadow-2xl shadow-black/60 cursor-pointer"
+            style={{ backgroundColor: `${palette.surfaceVariant}F0` }}
           >
             <div className="h-[3px] w-full bg-[#3F3F55]/50">
               <div
@@ -1262,9 +2103,7 @@ export function TonokiraApp() {
             <div className="flex items-center gap-3 px-3 py-2.5">
               <GradientArt id={currentSong.id} size={44} cornerRadius={12} />
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-[#E8E6F0] truncate">
-                  {currentSong.title}
-                </p>
+                <p className="text-sm font-semibold text-[#E8E6F0] truncate">{currentSong.title}</p>
                 <p className="text-xs text-[#A0A0B8] truncate">{currentSong.artist}</p>
               </div>
               <button
@@ -1285,15 +2124,144 @@ export function TonokiraApp() {
           </div>
         </div>
       )}
+
+      {/* Add to playlist bottom sheet */}
+      {playlistSheetSongId && (
+        <div
+          className="absolute inset-0 z-30 flex items-end bg-black/55"
+          onClick={() => setPlaylistSheetSongId(null)}
+        >
+          <div
+            className="w-full rounded-t-[24px] p-5 shadow-2xl"
+            style={{ backgroundColor: palette.surface }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold text-[#E8E6F0]">Ampidiro ao anaty playlist</h3>
+            <div className="mt-3 space-y-1.5">
+              {playlists.length === 0 ? (
+                <p className="text-xs text-[#A0A0B8] py-3">
+                  Tsy mbola misy playlist. Mamoròna ao amin&apos;ny Playlists.
+                </p>
+              ) : (
+                playlists.map((pl) => (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    onClick={() => handleAddSongToPlaylist(pl.id, playlistSheetSongId)}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-[#E8E6F0] hover:bg-white/5"
+                  >
+                    <ListMusic size={17} style={{ color: palette.primary }} />
+                    <span>{pl.name}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
+
+  const renderActiveSurface = (compactPhoneMode: boolean) => {
+    switch (screen) {
+      case 'player':
+        return renderPlayerSurface();
+      case 'settings':
+        return (
+          <SettingsScreenView
+            settings={settings}
+            onUpdate={updateSettings}
+            palette={palette}
+            songCount={songs.length}
+            storageBytes={totalStorageBytes}
+            lastSyncAt={lastSyncAt}
+            isSyncing={isSyncing}
+            onSyncNow={handleManualSync}
+            onClearFiles={() => showToast('Voafafa ny fichiers', 'info')}
+            onBack={() => setScreen('main')}
+          />
+        );
+      case 'artists':
+        return (
+          <ArtistsScreenView
+            songs={songs}
+            palette={palette}
+            onBack={() => setScreen('main')}
+            onOpenArtist={(artist) => {
+              setSelectedArtist(artist);
+              setScreen('artist-detail');
+            }}
+          />
+        );
+      case 'playlists':
+        return (
+          <PlaylistsScreenView
+            playlists={playlists}
+            folders={folders}
+            songs={songs}
+            palette={palette}
+            onBack={() => setScreen('main')}
+            onCreatePlaylist={handleCreatePlaylist}
+            onDeletePlaylist={(id) =>
+              setPlaylists((prev) => prev.filter((p) => p.id !== id))
+            }
+            onOpenPlaylist={(id) => {
+              setSelectedPlaylistId(id);
+              setScreen('playlist-detail');
+            }}
+            onOpenFolder={(id) => {
+              setSelectedFolderViewId(id);
+              setScreen('folder-detail');
+            }}
+          />
+        );
+      case 'history':
+        return (
+          <HistoryScreenView
+            history={history}
+            songs={songs}
+            palette={palette}
+            onBack={() => setScreen('main')}
+            onClearAll={() => {
+              setHistory([]);
+              showToast('Voafafa ny tantara', 'info');
+            }}
+            onPlaySong={(song) => playSong(song, true)}
+          />
+        );
+      case 'sync':
+        return (
+          <SyncScreenView
+            contentVersion={contentVersion}
+            remoteVersion={contentVersion}
+            lastSyncAt={lastSyncAt}
+            lastSummary={syncLogs[0]?.outcome ?? 'Tsy mbola nisy'}
+            logs={syncLogs}
+            isSyncing={isSyncing}
+            onSyncNow={handleManualSync}
+            palette={palette}
+            onBack={() => setScreen('main')}
+          />
+        );
+      case 'about':
+        return <AboutScreenView palette={palette} onBack={() => setScreen('main')} />;
+      case 'help':
+        return <HelpScreenView palette={palette} onBack={() => setScreen('main')} />;
+      case 'admin-login':
+        return renderAdminLoginSurface();
+      case 'admin-panel':
+        return renderAdminPanelSurface();
+      default:
+        return renderLibrarySurface(compactPhoneMode);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-[1380px] px-4 sm:px-6 py-5">
       {/* Compact Workspace Toolbar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm text-[#A0A0B8]">
-          <span className="font-semibold text-[#E8E6F0]">TK.TEV</span> · Interactive offline-first preview
+          <span className="font-semibold text-[#E8E6F0]">TK.TEV</span> · Aperçu interactif
         </div>
 
         <div className="inline-flex items-center gap-1 rounded-xl bg-[#1C1C2B] p-1 border border-[#3F3F55]/50">
@@ -1327,31 +2295,35 @@ export function TonokiraApp() {
         </div>
       </div>
 
-      {/* Main Stage — Home shows only the songs + instrumental list; tapping a song redirects to full Tononkira + Play */}
+      {/* Main Stage with Slide-over Malagasy Sidebar */}
       {viewLayout === 'desktop' ? (
-        <div className="mx-auto max-w-[1040px] h-[720px] rounded-[28px] overflow-hidden border border-[#3F3F55]/55 shadow-2xl shadow-black/40">
-          {screen === 'player'
-            ? renderPlayerSurface(true)
-            : screen === 'settings'
-            ? renderSettingsSurface()
-            : screen === 'admin-login'
-            ? renderAdminLoginSurface()
-            : screen === 'admin-panel'
-            ? renderAdminPanelSurface()
-            : renderLibrarySurface(false)}
+        <div className="relative mx-auto max-w-[1040px] h-[720px] rounded-[28px] overflow-hidden border border-[#3F3F55]/55 shadow-2xl shadow-black/40">
+          {renderActiveSurface(false)}
+          <TonokiraSidebar
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            activeRoute={screen}
+            songCount={songs.length}
+            favoriteCount={favoriteIds.length}
+            lastSyncAt={lastSyncAt}
+            palette={palette}
+            onNavigate={navigateFromSidebar}
+          />
         </div>
       ) : (
         <div className="flex justify-center py-2">
           <div className="relative w-full max-w-[400px] h-[760px] rounded-[40px] border-[8px] border-[#1C1C2B] bg-[#0F0F19] shadow-2xl shadow-black/60 overflow-hidden">
-            {screen === 'player'
-              ? renderPlayerSurface(true)
-              : screen === 'settings'
-              ? renderSettingsSurface()
-              : screen === 'admin-login'
-              ? renderAdminLoginSurface()
-              : screen === 'admin-panel'
-              ? renderAdminPanelSurface()
-              : renderLibrarySurface(true)}
+            {renderActiveSurface(true)}
+            <TonokiraSidebar
+              open={drawerOpen}
+              onClose={() => setDrawerOpen(false)}
+              activeRoute={screen}
+              songCount={songs.length}
+              favoriteCount={favoriteIds.length}
+              lastSyncAt={lastSyncAt}
+              palette={palette}
+              onNavigate={navigateFromSidebar}
+            />
           </div>
         </div>
       )}

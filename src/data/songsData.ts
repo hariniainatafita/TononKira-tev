@@ -13,6 +13,7 @@ export interface SongItem {
   isFavorite: boolean;
   isDownloaded: boolean;
   isNew?: boolean;
+  folderId?: string;
   bpm: number;
   keyRootHz: number;
   chords: number[][]; // semitone offsets relative to keyRootHz

@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
 import { CORE_KOTLIN_FILES } from './coreKotlin';
+import { EXTRA_SCREENS_FILES } from './extraScreensKotlin';
 import { GRADLE_AND_MANIFEST_FILES } from './gradleAndManifest';
 import { README_DOC_FILE } from './readmeAndDocs';
+import { SETTINGS_AND_SIDEBAR_FILES } from './settingsAndExtraKotlin';
 import { UI_KOTLIN_FILES } from './uiKotlin';
 import type { AndroidProjectFile } from './types';
 
@@ -10,7 +12,9 @@ export const EMBLEM_PUBLIC_PATH = '/assets/aistudio/Glossy_Golden_TEV_Eagle_Embl
 export const ALL_ANDROID_FILES: AndroidProjectFile[] = [
   ...GRADLE_AND_MANIFEST_FILES,
   ...CORE_KOTLIN_FILES,
+  ...SETTINGS_AND_SIDEBAR_FILES,
   ...UI_KOTLIN_FILES,
+  ...EXTRA_SCREENS_FILES,
   README_DOC_FILE,
 ];
 
